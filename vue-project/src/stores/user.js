@@ -12,12 +12,18 @@ export const useUserStore = defineStore('user', () => {
   async function fetchCurrentUser() {
     try {
       const r = await authApi.currentUser()
-      if (r.success) user.value = r.user
+      user.value = r.success ? r.user : null
     } catch (e) { user.value = null }
   }
 
   async function login(data) {
     const r = await authApi.login(data)
+    if (r.success && !r.requires_2fa) { user.value = r.user; await fetchSettings() }
+    return r
+  }
+
+  async function login2fa(code) {
+    const r = await authApi.login2fa({ code })
     if (r.success) { user.value = r.user; await fetchSettings() }
     return r
   }
@@ -49,5 +55,5 @@ export const useUserStore = defineStore('user', () => {
     return await authApi.changePassword({ old_password: oldPassword, new_password: newPassword })
   }
 
-  return { user, settings, isLoggedIn, isAdmin, fetchCurrentUser, login, logout, fetchSettings, updateSettings, updateProfile, changePassword }
+  return { user, settings, isLoggedIn, isAdmin, fetchCurrentUser, login, login2fa, logout, fetchSettings, updateSettings, updateProfile, changePassword }
 })

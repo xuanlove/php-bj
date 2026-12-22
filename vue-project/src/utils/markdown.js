@@ -3,6 +3,7 @@
  * 集成 marked + highlight.js，提供带语法高亮的 Markdown→HTML 转换
  */
 import { marked } from 'marked'
+import DOMPurify from 'dompurify'
 import hljs from 'highlight.js'
 import 'highlight.js/styles/github-dark.css'
 
@@ -66,7 +67,8 @@ function escapeHtml(s) {
 export function renderMarkdown(md) {
   if (!md) return ''
   try {
-    return marked.parse(md)
+    // 使用 DOMPurify 消毒，防止笔记内容中的 HTML/脚本造成存储型 XSS
+    return DOMPurify.sanitize(marked.parse(md))
   } catch (e) {
     console.warn('Markdown 渲染失败:', e)
     return `<pre>${escapeHtml(md)}</pre>`

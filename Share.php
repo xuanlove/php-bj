@@ -30,6 +30,12 @@ if (!empty($token) && ((isset($_GET['download']) && $_GET['download'] == 1) || (
         http_response_code(410);
         die('分享链接已过期');
     }
+
+    // 禁止下载的分享即使直接拼接 download=1 也不允许下载
+    if (empty($shareData['allow_download'])) {
+        http_response_code(403);
+        die('该分享不允许下载');
+    }
     
     // 如果需要密码，验证session中是否已验证（验证状态1小时内有效，避免公共电脑长期免密）
     if ($shareData['has_password']) {

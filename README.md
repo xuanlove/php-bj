@@ -101,10 +101,20 @@ npm install
 
 ```bash
 cd vue-project
+npm install
 npm run build
-# 构建产物自动输出到 ../assets/
-# 将 vue-project/dist/index.html 复制到项目根目录
-cp vue-project/dist/index.html index.html
+# 构建产物输出到 ../assets/（含 assets/index.html 与带 hash 的 js/css）
+cd ..
+# 用最新构建的入口页面替换根目录 index.html，避免引用旧 hash 资源
+cp assets/index.html index.html
+```
+
+> 说明：根目录 `index.html` 引用的 `/assets/index-*.js` 为构建产物，`/assets/` 已被 `.gitignore` 忽略；部署前必须执行上述构建步骤，否则页面会因资源 404 白屏。
+
+开发/临时环境可使用内置服务器并加载安全路由脚本（阻止访问 `.env`、日志、安装锁等）：
+
+```bash
+php -S 127.0.0.1:8000 router.php
 ```
 
 ## 目录结构
@@ -234,7 +244,13 @@ php-notes/
 2. **配置 HTTPS**：启用 HTTPS 并配置 HSTS
 3. **限制文件上传**：设置上传大小限制，限制可执行文件类型
 4. **保护安装文件**：安装完成后 `install.lock` 会阻止再次安装，生产环境可进一步删除 `install.php` / `install.html`
-5. **定期更新**：关注安全更新，定期备份数据
+5. **Web 服务器访问控制**：
+   - Apache：仓库自带根目录 `.htaccess`，会阻止访问 `.env`、`install.lock`、`logs/`、`attachments/`、`cron_cleanup.php` 以及执行 `uploads/` 下的 PHP；请确保开启 `AllowOverride All`。
+   - Nginx：参考仓库根目录的 `nginx.conf.example`，合并其中的 `location` 规则。
+   - 安装向导会自动在 `logs/`、`uploads/`、`attachments/` 写入 `.htaccess` 保护规则。
+6. **备份安全**：备份归档使用 `ENCRYPTION_KEY` 进行 AES-256-CBC 加密后上传（文件名 `backup_*.zip.enc`），请妥善保管 `.env` 中的密钥；备份配置接口只返回掩码后的凭证。
+7. **API 密钥**：使用 `Authorization: Bearer <api_key>` 调用接口，支持 `read`/`write` 权限范围。
+8. **定期更新**：关注安全更新，定期备份数据
 
 ## 常见问题
 

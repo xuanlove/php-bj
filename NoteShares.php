@@ -27,6 +27,9 @@ class NoteShares {
      * @return array
      */
     public function shareToUser($note_id, $owner_id, $shared_with_username, $permission = 'read') {
+        if (!in_array($permission, ['read', 'edit'], true)) {
+            return ['success' => false, 'message' => '无效的权限值'];
+        }
         try {
             // 验证笔记所有权
             $stmt = $this->db->prepare("SELECT id, title FROM notes WHERE id = ? AND user_id = ?");
@@ -173,9 +176,10 @@ class NoteShares {
                 return ['success' => false, 'message' => '笔记不存在或没有权限'];
             }
 
-            // 获取所有协作者
+            // 获取所有协作者（不返回邮箱等敏感信息）
             $stmt = $this->db->prepare(
-                "SELECT ns.*, u.username, u.email
+                "SELECT ns.id, ns.note_id, ns.owner_id, ns.shared_with_id, ns.permission, ns.created_at,
+                        u.username, u.full_name
                  FROM note_shares ns
                  JOIN users u ON ns.shared_with_id = u.id
                  WHERE ns.note_id = ?"

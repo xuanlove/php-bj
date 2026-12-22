@@ -51,10 +51,10 @@ class Comments {
             }
             $parent_id = ($parent_id === null || $parent_id === '' || intval($parent_id) === 0) ? null : intval($parent_id);
 
-            // 如果是回复，验证父评论存在
+            // 如果是回复，验证父评论存在且属于同一笔记
             if ($parent_id !== null) {
-                $stmt = $this->db->prepare("SELECT id FROM comments WHERE id = ? AND is_deleted = 0");
-                $stmt->execute([$parent_id]);
+                $stmt = $this->db->prepare("SELECT id FROM comments WHERE id = ? AND note_id = ? AND is_deleted = 0");
+                $stmt->execute([$parent_id, $note_id]);
                 if (!$stmt->fetch()) {
                     return ['success' => false, 'message' => '父评论不存在'];
                 }
@@ -179,9 +179,12 @@ class Comments {
             }
 
             // 验证内容
-            $content = trim($content);
+            $content = trim((string)$content);
             if (empty($content)) {
                 return ['success' => false, 'message' => '评论内容不能为空'];
+            }
+            if (mb_strlen($content) > 1000) {
+                return ['success' => false, 'message' => '评论内容不能超过1000字'];
             }
 
             $stmt = $this->db->prepare(
@@ -225,6 +228,12 @@ class Comments {
             );
             $stmt->execute([$comment_id]);
 
+            // 同时软删除其下回复，避免产生孤儿回复
+            $replyStmt = $this->db->prepare(
+                "UPDATE comments SET is_deleted = 1, updated_at = NOW() WHERE parent_id = ?"
+            );
+            $replyStmt->execute([$comment_id]);
+
             return ['success' => true, 'message' => '评论已删除'];
 
         } catch (Exception $e) {
@@ -249,6 +258,13 @@ class Comments {
         } catch (Exception $e) {
             return 0;
         }
+    }
+
+    /**
+     * 公开的访问权限检查（供 API 层复用）
+     */
+    public function hasAccess($note_id, $user_id) {
+        return $this->hasNoteAccess($note_id, $user_id);
     }
 
     /**

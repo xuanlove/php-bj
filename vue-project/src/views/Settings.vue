@@ -46,6 +46,7 @@
         <p class="status-text">两步验证未启用</p>
         <button class="btn btn-primary" @click="generate2FA" :disabled="twoFactorLoading">生成验证密钥</button>
         <div v-if="twoFactorSecret" class="twofa-setup">
+          <img v-if="qrCodeUrl" :src="qrCodeUrl" alt="两步验证二维码" class="qr-img">
           <p>密钥: <code>{{ twoFactorSecret }}</code></p>
           <div class="form-group">
             <label>验证码:</label>
@@ -53,6 +54,10 @@
           </div>
           <button class="btn btn-primary" @click="enable2FA" :disabled="twoFactorLoading">启用两步验证</button>
         </div>
+      </div>
+      <div v-if="backupCodes.length" class="backup-codes">
+        <p class="status-text success">两步验证已启用，请立即保存以下备用码（每个仅可使用一次）：</p>
+        <code v-for="c in backupCodes" :key="c" class="backup-code">{{ c }}</code>
       </div>
     </div>
 
@@ -103,6 +108,8 @@ const saving = ref(false)
 const twoFactorEnabled = ref(false)
 const twoFactorStatus = ref(null)
 const twoFactorSecret = ref('')
+const qrCodeUrl = ref('')
+const backupCodes = ref([])
 const twoFactorCode = ref('')
 const twoFactorLoading = ref(false)
 
@@ -179,8 +186,10 @@ async function generate2FA() {
   twoFactorLoading.value = true
   try {
     const r = await twoFactorApi.generate()
-    if (r.success) twoFactorSecret.value = r.secret
-    else alert(r.message)
+    if (r.success) {
+      twoFactorSecret.value = r.secret
+      qrCodeUrl.value = r.qr_code_url || ''
+    } else alert(r.message)
   } finally { twoFactorLoading.value = false }
 }
 
@@ -192,7 +201,9 @@ async function enable2FA() {
     if (r.success) {
       twoFactorEnabled.value = true
       twoFactorSecret.value = ''
+      qrCodeUrl.value = ''
       twoFactorCode.value = ''
+      backupCodes.value = r.backup_codes || []
       alert(r.message)
     } else alert(r.message)
   } finally { twoFactorLoading.value = false }
@@ -206,6 +217,7 @@ async function disable2FA() {
     if (r.success) {
       twoFactorEnabled.value = false
       twoFactorCode.value = ''
+      backupCodes.value = []
       alert(r.message)
     } else alert(r.message)
   } finally { twoFactorLoading.value = false }
@@ -262,6 +274,9 @@ async function deleteApiKey(id) {
 .loading-text { color: var(--text-muted); font-size: 14px; }
 .twofa-setup { margin-top: 12px; }
 .twofa-setup code { display: block; padding: 8px; background: var(--primary-bg); border-radius: 6px; margin: 8px 0; word-break: break-all; }
+.qr-img { display: block; width: 180px; height: 180px; margin: 0 auto 10px; border-radius: 8px; background: #fff; }
+.backup-codes { margin-top: 14px; padding: 12px; background: var(--primary-bg); border: 1px solid var(--border-color); border-radius: 8px; }
+.backup-code { display: block; padding: 6px 8px; margin: 4px 0; background: var(--hover-bg); border-radius: 4px; font-size: 13px; letter-spacing: 1px; }
 
 .api-keys-list { margin-bottom: 16px; }
 .api-key-item { display: flex; align-items: center; gap: 12px; padding: 10px; background: var(--primary-bg); border-radius: 8px; margin-bottom: 8px; }

@@ -125,19 +125,33 @@ class Auth {
         $captcha_enabled = $this->getSystemSetting('captcha_enabled');
         if ($captcha_enabled !== 'false') {
             if (empty($captcha)) {
-                return ['success' => false, 'message' => '请输入验证码'];
+                return ['success' => false, 'message' => '请输入验证码', 'error_code' => 'CAPTCHA_REQUIRED'];
             }
             
             require_once 'CaptchaClass.php';
             $captcha_verify = Captcha::verify($captcha);
             if (!$captcha_verify['success']) {
-                return $captcha_verify;
+                return [
+                    'success' => false,
+                    'message' => $captcha_verify['message'] ?? '验证码错误',
+                    'error_code' => 'CAPTCHA_INVALID'
+                ];
             }
         }
         
-        $stmt = $this->db->prepare("SELECT id, username, email, full_name, avatar, role, status, last_login, created_at FROM users WHERE (username = ? OR email = ?) AND status = 'active'");
-        $stmt->execute([$username, $username]);
-        $user = $stmt->fetch();
+        try {
+            $stmt = $this->db->prepare("SELECT id, username, email, full_name, avatar, role, status, two_factor_enabled, password_changed_at, last_login, created_at FROM users WHERE (username = ? OR email = ?) AND status = 'active'");
+            $stmt->execute([$username, $username]);
+            $user = $stmt->fetch();
+        } catch (Exception $e) {
+            // 兼容尚未添加 password_changed_at 列的旧数据库
+            $stmt = $this->db->prepare("SELECT id, username, email, full_name, avatar, role, status, two_factor_enabled, last_login, created_at FROM users WHERE (username = ? OR email = ?) AND status = 'active'");
+            $stmt->execute([$username, $username]);
+            $user = $stmt->fetch();
+            if ($user) {
+                $user['password_changed_at'] = null;
+            }
+        }
         
         if (!$user) {
             // 用户不存在也用统一错误消息，防止用户枚举
@@ -153,25 +167,85 @@ class Auth {
             // Session固定防护：登录成功后重新生成Session ID（保留现有session数据）
             session_regenerate_id(true);
 
-            // 更新最后登录时间
-            $update = $this->db->prepare("UPDATE users SET last_login = NOW() WHERE id = ?");
-            $update->execute([$user['id']]);
+            // 已启用两步验证：仅记录待验证状态，不写入登录态
+            if (!empty($user['two_factor_enabled'])) {
+                $_SESSION['pending_2fa'] = [
+                    'user_id' => (int)$user['id'],
+                    'username' => $user['username'],
+                    'role' => $user['role'],
+                    'expires' => time() + 300
+                ];
+                unset($_SESSION['user_id'], $_SESSION['username'], $_SESSION['role'], $_SESSION['logged_in'], $_SESSION['login_time']);
+                unset($user['two_factor_enabled']);
+                return ['success' => true, 'requires_2fa' => true, 'message' => '请输入两步验证码'];
+            }
 
-            // 设置会话
-            $_SESSION['user_id'] = $user['id'];
-            $_SESSION['username'] = $user['username'];
-            $_SESSION['role'] = $user['role'];
-            $_SESSION['logged_in'] = true;
-            $_SESSION['login_time'] = time(); // 记录登录时间
+            unset($user['two_factor_enabled']);
+            $this->applyLoginSession($user);
+            unset($user['password_changed_at']);
 
             return ['success' => true, 'message' => '登录成功', 'user' => $user];
         }
         
         return ['success' => false, 'message' => '用户名或密码错误'];
     }
+
+    /**
+     * 完成两步验证登录
+     */
+    public function completeTwoFactorLogin($user_id) {
+        try {
+            $stmt = $this->db->prepare(
+                "SELECT id, username, email, full_name, avatar, role, status, password_changed_at, last_login, created_at
+                 FROM users WHERE id = ? AND status = 'active'"
+            );
+            $stmt->execute([$user_id]);
+            $user = $stmt->fetch();
+        } catch (Exception $e) {
+            $stmt = $this->db->prepare(
+                "SELECT id, username, email, full_name, avatar, role, status, last_login, created_at
+                 FROM users WHERE id = ? AND status = 'active'"
+            );
+            $stmt->execute([$user_id]);
+            $user = $stmt->fetch();
+            if ($user) {
+                $user['password_changed_at'] = null;
+            }
+        }
+
+        if (!$user) {
+            unset($_SESSION['pending_2fa']);
+            return ['success' => false, 'message' => '用户不存在或已被禁用'];
+        }
+
+        // 两步验证通过后再次轮换 Session ID
+        session_regenerate_id(true);
+        $this->applyLoginSession($user);
+        unset($_SESSION['pending_2fa']);
+        unset($user['password_changed_at']);
+
+        return ['success' => true, 'message' => '登录成功', 'user' => $user];
+    }
+
+    /**
+     * 写入登录会话并更新最后登录时间
+     */
+    private function applyLoginSession($user) {
+        $update = $this->db->prepare("UPDATE users SET last_login = NOW() WHERE id = ?");
+        $update->execute([$user['id']]);
+
+        $_SESSION['user_id'] = $user['id'];
+        $_SESSION['username'] = $user['username'];
+        $_SESSION['role'] = $user['role'];
+        $_SESSION['logged_in'] = true;
+        $_SESSION['login_time'] = time(); // 记录登录时间
+        // 记录登录时的密码修改时间戳，用于改密后使旧会话失效
+        $_SESSION['password_changed_at'] = $user['password_changed_at'] ?? null;
+    }
     
     // 用户登出
     public function logout() {
+        unset($_SESSION['pending_2fa']);
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_destroy();
         }
@@ -360,6 +434,9 @@ class Auth {
             return ['success' => true, 'message' => '更新成功'];
         } catch (Exception $e) {
             error_log("更新失败: " . $e->getMessage());
+            if (strpos($e->getMessage(), 'Duplicate entry') !== false) {
+                return ['success' => false, 'message' => '该邮箱已被其他账号使用'];
+            }
             return ['success' => false, 'message' => '更新失败，请联系管理员'];
         }
     }
@@ -381,8 +458,19 @@ class Auth {
         }
         
         $hashed_password = password_hash($new_password, PASSWORD_DEFAULT);
-        $update = $this->db->prepare("UPDATE users SET password = ? WHERE id = ?");
-        $update->execute([$hashed_password, $user_id]);
+        try {
+            $update = $this->db->prepare("UPDATE users SET password = ?, password_changed_at = NOW() WHERE id = ?");
+            $update->execute([$hashed_password, $user_id]);
+            // 同步当前会话的密码版本，其他旧会话会在中间件校验时失效
+            $vStmt = $this->db->prepare("SELECT password_changed_at FROM users WHERE id = ?");
+            $vStmt->execute([$user_id]);
+            $_SESSION['password_changed_at'] = $vStmt->fetchColumn() ?: null;
+        } catch (Exception $e) {
+            // 兼容尚未添加 password_changed_at 列的旧数据库
+            $update = $this->db->prepare("UPDATE users SET password = ? WHERE id = ?");
+            $update->execute([$hashed_password, $user_id]);
+        }
+        $_SESSION['login_time'] = time();
         
         logSecurityEvent('password_changed', ['user_id' => $user_id]);
         

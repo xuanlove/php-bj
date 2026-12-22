@@ -54,6 +54,8 @@ function rateLimitMiddleware($action) {
         
         // 登录操作 - 非常严格
         'login' => ['limit' => 10, 'window' => 60],
+        'login_2fa' => ['limit' => 10, 'window' => 60],
+        '2fa_verify' => ['limit' => 10, 'window' => 60],
         'register' => ['limit' => 3, 'window' => 60],
     ];
     
@@ -108,8 +110,53 @@ function securityHeadersMiddleware() {
     }
 }
 
+// 会话活跃性校验：禁用账号、删除账号、修改密码后旧会话立即失效
+function enforceActiveSession() {
+    if (!isset($_SESSION['logged_in']) || $_SESSION['logged_in'] !== true || empty($_SESSION['user_id'])) {
+        return;
+    }
+
+    try {
+        $db = Database::getInstance()->getConnection();
+        $hasPwdCol = true;
+        try {
+            $stmt = $db->prepare("SELECT status, role, password_changed_at FROM users WHERE id = ?");
+            $stmt->execute([$_SESSION['user_id']]);
+        } catch (Exception $e) {
+            $hasPwdCol = false;
+            $stmt = $db->prepare("SELECT status, role FROM users WHERE id = ?");
+            $stmt->execute([$_SESSION['user_id']]);
+        }
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        $invalid = !$row || ($row['status'] ?? '') !== 'active';
+
+        // 修改密码后，其他旧会话中保存的密码版本与数据库不一致即失效
+        if (!$invalid && $hasPwdCol && !empty($row['password_changed_at'])) {
+            $sessionPwdVer = $_SESSION['password_changed_at'] ?? null;
+            if ($sessionPwdVer !== $row['password_changed_at']) {
+                $invalid = true;
+            }
+        }
+
+        if ($invalid) {
+            $_SESSION = [];
+            if (session_status() === PHP_SESSION_ACTIVE) {
+                session_destroy();
+            }
+            return;
+        }
+
+        // 同步最新角色，防止角色变更后仍使用旧权限
+        $_SESSION['role'] = $row['role'];
+    } catch (Exception $e) {
+        // 数据库异常时保持现有会话，避免误伤
+    }
+}
+
 // 执行中间件
 function runMiddlewares($action) {
     securityHeadersMiddleware();
+    enforceActiveSession();
     rateLimitMiddleware($action);
 }

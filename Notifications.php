@@ -97,6 +97,15 @@ class Notifications {
             );
             $stmt->execute([$notification_id, $user_id]);
 
+            if ($stmt->rowCount() === 0) {
+                // 可能已经是已读状态，确认通知是否属于当前用户
+                $check = $this->db->prepare("SELECT id FROM notifications WHERE id = ? AND user_id = ?");
+                $check->execute([$notification_id, $user_id]);
+                if (!$check->fetch()) {
+                    return ['success' => false, 'message' => '通知不存在'];
+                }
+            }
+
             return ['success' => true, 'message' => '已标记为已读'];
 
         } catch (Exception $e) {

@@ -1,0 +1,30 @@
+# ============================================================
+# Apache 安全配置（Nginx 配置见 nginx.conf.example）
+# ============================================================
+
+# 禁止访问敏感配置、安装锁、文档与日志
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    RewriteRule ^(\.env.*|install\.lock|composer\.(json|lock)|README\.md|CHANGELOG\.md|API_DOCUMENTATION\.md|LICENSE)$ - [F,L]
+
+    RewriteRule ^(logs|attachments|\.git)(/|$) - [F,L]
+
+    RewriteRule ^cron_cleanup\.php$ - [F,L]
+
+    # 禁止执行上传目录中的 PHP 脚本（附件统一走 api.php?action=attachment_download 鉴权下载）
+    RewriteRule ^uploads/.*\.(php|phtml|php[0-9]?)$ - [F,L,NC]
+</IfModule>
+
+# mod_rewrite 不可用时的兜底
+<IfModule !mod_rewrite.c>
+    <FilesMatch "^(\.env.*|install\.lock|composer\.(json|lock)|.*\.(log|md|sql))$">
+        <IfModule mod_authz_core.c>
+            Require all denied
+        </IfModule>
+        <IfModule !mod_authz_core.c>
+            Order allow,deny
+            Deny from all
+        </IfModule>
+    </FilesMatch>
+</IfModule>

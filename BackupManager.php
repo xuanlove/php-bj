@@ -19,11 +19,11 @@ class BackupManager {
             );
             $configs = $stmt->fetchAll();
 
-            // 解密存储凭证（只返回掩码后的密码）
+            // 只返回掩码后的凭证，绝不返回解密后的明文凭证
             foreach ($configs as &$cfg) {
-                $cfg['credentials'] = $this->decryptCredentials($cfg['credentials_json'] ?? '{}');
-                // 掩码敏感字段
-                $cfg['masked_credentials'] = $this->maskCredentials($cfg['credentials']);
+                $credentials = $this->decryptCredentials($cfg['credentials_json'] ?? '{}');
+                $cfg['masked_credentials'] = $this->maskCredentials($credentials);
+                unset($cfg['credentials'], $cfg['credentials_json']);
             }
             unset($cfg);
 
@@ -42,14 +42,17 @@ class BackupManager {
             $name = sanitizeInput($data['backup_name'] ?? '');
             $storageType = sanitizeInput($data['storage_type'] ?? 'ftp');
             $frequency = sanitizeInput($data['backup_frequency'] ?? 'weekly');
-            $retentionCount = (int)($data['retention_count'] ?? 5);
+            $retentionCount = max(0, min(100, (int)($data['retention_count'] ?? 5)));
             $enabled = ($data['enabled'] ?? 1) ? 1 : 0;
 
             if (empty($name)) {
                 return ['success' => false, 'message' => '配置名称不能为空'];
             }
-            if (!in_array($storageType, array_keys(StorageFactory::getSupportedTypes()))) {
+            if (!in_array($storageType, array_keys(StorageFactory::getSupportedTypes()), true)) {
                 return ['success' => false, 'message' => '不支持的存储类型'];
+            }
+            if (!in_array($frequency, ['daily', 'weekly', 'monthly'], true)) {
+                return ['success' => false, 'message' => '无效的备份频率'];
             }
 
             // 构建凭证数组
@@ -91,6 +94,13 @@ class BackupManager {
      */
     public function updateConfig(int $id, array $data): array {
         try {
+            $stmt = $this->db->prepare("SELECT * FROM backup_configs WHERE id = ?");
+            $stmt->execute([$id]);
+            $old = $stmt->fetch();
+            if (!$old) {
+                return ['success' => false, 'message' => '备份配置不存在'];
+            }
+
             $updates = [];
             $values = [];
 
@@ -106,21 +116,21 @@ class BackupManager {
                 if (isset($data[$field])) {
                     $val = $data[$field];
                     if ($type === 'sanitize') $val = sanitizeInput($val);
-                    elseif ($type === 'int') $val = (int)$val;
+                    elseif ($type === 'int') $val = max(0, min(100, (int)$val));
                     elseif ($type === 'bool') $val = $val ? 1 : 0;
+                    if ($field === 'storage_type' && !in_array($val, array_keys(StorageFactory::getSupportedTypes()), true)) {
+                        return ['success' => false, 'message' => '不支持的存储类型'];
+                    }
+                    if ($field === 'backup_frequency' && !in_array($val, ['daily', 'weekly', 'monthly'], true)) {
+                        return ['success' => false, 'message' => '无效的备份频率'];
+                    }
                     $updates[] = "`{$field}` = ?";
                     $values[] = $val;
                 }
             }
 
             // 如果提供了新凭证则更新
-            $storageType = $data['storage_type'] ?? null;
-            if (!$storageType) {
-                $stmt = $this->db->prepare("SELECT storage_type FROM backup_configs WHERE id = ?");
-                $stmt->execute([$id]);
-                $row = $stmt->fetch();
-                $storageType = $row['storage_type'] ?? 'ftp';
-            }
+            $storageType = $data['storage_type'] ?? $old['storage_type'] ?? 'ftp';
 
             if ($this->hasCredentialFields($storageType, $data)) {
                 $credentials = $this->buildCredentials($storageType, $data);
@@ -129,9 +139,11 @@ class BackupManager {
                 $values[] = $credentialsJson;
             }
 
-            if ($storageType !== ($data['storage_type'] ?? null)) {
+            $typeChanged = isset($data['storage_type']) && $data['storage_type'] !== ($old['storage_type'] ?? null);
+            $freqChanged = isset($data['backup_frequency']) && $data['backup_frequency'] !== ($old['backup_frequency'] ?? null);
+            if ($typeChanged || $freqChanged) {
                 $updates[] = "`next_backup` = ?";
-                $values[] = $this->calculateNextBackup($data['backup_frequency'] ?? 'weekly');
+                $values[] = $this->calculateNextBackup($data['backup_frequency'] ?? $old['backup_frequency'] ?? 'weekly');
             }
 
             if (empty($updates)) {
@@ -159,6 +171,9 @@ class BackupManager {
         try {
             $stmt = $this->db->prepare("DELETE FROM backup_configs WHERE id = ?");
             $stmt->execute([$id]);
+            if ($stmt->rowCount() === 0) {
+                return ['success' => false, 'message' => '备份配置不存在'];
+            }
             return ['success' => true, 'message' => '配置已删除'];
         } catch (Exception $e) {
             return ['success' => false, 'message' => '删除失败: ' . $e->getMessage()];
@@ -177,8 +192,9 @@ class BackupManager {
         $logId = $this->createLog($configId, 'in_progress');
 
         try {
-            // 1. 创建完整备份 ZIP
+            // 1. 创建完整备份 ZIP 并加密（防止数据库哈希/2FA 密钥/附件明文外泄）
             $zipPath = $this->createBackupZip();
+            $zipPath = $this->encryptBackupArchive($zipPath);
             $fileSize = filesize($zipPath);
             $fileName = basename($zipPath);
 
@@ -231,6 +247,9 @@ class BackupManager {
      */
     public function testConnection(array $data): array {
         $storageType = sanitizeInput($data['storage_type'] ?? 'ftp');
+        if (!in_array($storageType, array_keys(StorageFactory::getSupportedTypes()), true)) {
+            return ['success' => false, 'message' => '不支持的存储类型'];
+        }
         $credentials = $this->buildCredentials($storageType, $data);
         return StorageFactory::testConnection($storageType, $credentials);
     }
@@ -500,12 +519,39 @@ class BackupManager {
         $masked = [];
         foreach ($credentials as $key => $value) {
             if (strpos($key, 'password') !== false || strpos($key, 'secret') !== false || strpos($key, 'key') !== false) {
-                $masked[$key] = mb_strlen($value) > 4 ? str_repeat('*', mb_strlen($value) - 4) . mb_substr($value, -4) : '****';
+                $strVal = is_scalar($value) ? (string)$value : json_encode($value, JSON_UNESCAPED_UNICODE);
+                $masked[$key] = mb_strlen($strVal) > 4 ? str_repeat('*', mb_strlen($strVal) - 4) . mb_substr($strVal, -4) : '****';
             } else {
                 $masked[$key] = $value;
             }
         }
         return $masked;
+    }
+
+    /**
+     * 使用应用加密密钥加密备份归档文件（AES-256-CBC，格式：MAGIC + IV + 密文）
+     */
+    private function encryptBackupArchive(string $zipPath): string {
+        $data = file_get_contents($zipPath);
+        if ($data === false) {
+            throw new Exception('读取备份归档失败');
+        }
+        $key = ENCRYPTION_KEY;
+        if (empty($key)) {
+            throw new Exception('未配置加密密钥，无法加密备份');
+        }
+        $ivLen = openssl_cipher_iv_length('aes-256-cbc');
+        $iv = openssl_random_pseudo_bytes($ivLen);
+        $cipher = openssl_encrypt($data, 'aes-256-cbc', $key, OPENSSL_RAW_DATA, $iv);
+        if ($cipher === false) {
+            throw new Exception('备份加密失败');
+        }
+        $encPath = $zipPath . '.enc';
+        if (file_put_contents($encPath, 'NOTEBACKUP1' . $iv . $cipher) === false) {
+            throw new Exception('写入加密备份失败');
+        }
+        @unlink($zipPath);
+        return $encPath;
     }
 
     private function hasCredentialFields(string $type, array $data): bool {

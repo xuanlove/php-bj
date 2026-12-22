@@ -3,11 +3,11 @@
     <div class="editor-header">
       <button class="btn btn-ghost" @click="router.push('/')"><i class="fas fa-arrow-left"></i>返回</button>
       <div class="editor-actions">
-        <button class="btn btn-ghost" @click="showVersionPanel = !showVersionPanel" title="版本历史"><i class="fas fa-history"></i></button>
+        <button class="btn btn-ghost" @click="togglePanel('version')" title="版本历史"><i class="fas fa-history"></i></button>
         <button class="btn btn-ghost" @click="showShareModal = true" title="分享"><i class="fas fa-share-alt"></i></button>
-        <button class="btn btn-ghost" @click="showAttachments = !showAttachments" title="附件"><i class="fas fa-paperclip"></i></button>
-        <button class="btn btn-ghost" @click="showComments = !showComments" title="评论"><i class="fas fa-comment"></i></button>
-        <button class="btn btn-ghost" @click="showAIPanel = !showAIPanel"><i class="fas fa-robot"></i>AI</button>
+        <button class="btn btn-ghost" @click="togglePanel('attachments')" title="附件"><i class="fas fa-paperclip"></i></button>
+        <button class="btn btn-ghost" @click="togglePanel('comments')" title="评论"><i class="fas fa-comment"></i></button>
+        <button class="btn btn-ghost" @click="togglePanel('ai')"><i class="fas fa-robot"></i>AI</button>
         <button class="btn btn-ghost" @click="toggleViewMode" :title="viewMode === 'edit' ? '预览' : '编辑'">
           <i :class="viewMode === 'edit' ? 'fas fa-eye' : 'fas fa-pen'"></i>
         </button>
@@ -53,6 +53,86 @@
           </div>
           <div v-if="aiResult" class="ai-result">{{ aiResult }}</div>
           <div v-if="aiLoading" class="ai-loading">AI处理中...</div>
+        </div>
+      </aside>
+
+      <!-- 版本历史面板 -->
+      <aside class="editor-sidebar" v-if="showVersionPanel">
+        <div class="panel-header">
+          <h3>版本历史</h3>
+          <button class="btn-ghost btn-xs" @click="loadVersions">刷新</button>
+        </div>
+        <div v-if="versionsLoading" class="panel-empty">加载中...</div>
+        <div v-else-if="versions.length === 0" class="panel-empty">暂无版本记录</div>
+        <div v-else class="version-list">
+          <div v-for="(v, idx) in versions" :key="v.id" class="version-item">
+            <div class="version-meta">
+              <strong>#{{ v.version_number }}</strong>
+              <span>{{ v.change_description || '自动保存' }}</span>
+              <small>{{ formatDateTime(v.created_at) }} · {{ v.username || '未知' }}</small>
+            </div>
+            <div class="version-actions">
+              <button class="btn-xs primary" @click="rollbackVersion(v)">回滚</button>
+              <button class="btn-xs" v-if="idx < versions.length - 1" @click="compareVersion(v, versions[idx + 1])">对比上一版</button>
+              <button class="btn-xs danger" v-if="idx !== 0" @click="deleteVersion(v)">删除</button>
+            </div>
+          </div>
+        </div>
+        <div v-if="versionDiff.length" class="diff-box">
+          <h4>差异（旧 → 新）</h4>
+          <div v-for="d in versionDiff" :key="d.line" class="diff-line">
+            <span class="diff-line-no">L{{ d.line }}</span>
+            <span class="diff-old">- {{ d.old }}</span>
+            <span class="diff-new">+ {{ d.new }}</span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 附件面板 -->
+      <aside class="editor-sidebar" v-if="showAttachments">
+        <div class="panel-header">
+          <h3>附件</h3>
+          <button class="btn-ghost btn-xs" @click="loadAttachments">刷新</button>
+        </div>
+        <div class="upload-row">
+          <input ref="fileInput" type="file" @change="onFileChange">
+          <button class="btn-xs primary" @click="uploadAttachment" :disabled="uploading || !selectedFile">{{ uploading ? '上传中...' : '上传' }}</button>
+        </div>
+        <div v-if="attachments.length === 0" class="panel-empty">暂无附件</div>
+        <div v-else class="attachment-list">
+          <div v-for="att in attachments" :key="att.id" class="attachment-item">
+            <div class="attachment-info">
+              <a :href="att.url" target="_blank" rel="noopener">{{ att.original_filename || att.filename }}</a>
+              <small>{{ formatSize(att.file_size) }}</small>
+            </div>
+            <button class="btn-xs danger" @click="deleteAttachment(att.id)">删除</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 评论面板 -->
+      <aside class="editor-sidebar" v-if="showComments">
+        <div class="panel-header">
+          <h3>评论</h3>
+          <button class="btn-ghost btn-xs" @click="loadComments">刷新</button>
+        </div>
+        <div v-if="comments.length === 0" class="panel-empty">暂无评论</div>
+        <div v-else class="comment-list">
+          <div v-for="c in comments" :key="c.id" class="comment-item">
+            <div class="comment-head">
+              <strong>{{ c.username }}</strong>
+              <small>{{ formatDateTime(c.created_at) }}</small>
+            </div>
+            <div class="comment-body">{{ c.content }}</div>
+            <button v-if="currentUserId && c.user_id === currentUserId" class="btn-xs danger" @click="deleteComment(c.id)">删除</button>
+            <div v-for="r in (c.replies || [])" :key="r.id" class="comment-reply">
+              <strong>{{ r.username }}</strong>: {{ r.content }}
+            </div>
+          </div>
+        </div>
+        <div class="comment-form">
+          <textarea v-model="newComment" rows="2" placeholder="写下评论..."></textarea>
+          <button class="btn-xs primary" @click="addComment" :disabled="commenting || !newComment.trim()">发表评论</button>
         </div>
       </aside>
     </div>
@@ -103,12 +183,14 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNotesStore } from '@/stores/notes'
-import { aiApi, shareApi } from '@/api'
+import { useUserStore } from '@/stores/user'
+import { aiApi, shareApi, versionApi, attachmentsApi, commentsApi } from '@/api'
 import { renderMarkdown } from '@/utils/markdown'
 
 const route = useRoute()
 const router = useRouter()
 const notesStore = useNotesStore()
+const userStore = useUserStore()
 const noteId = ref(route.params.id)
 const title = ref('')
 const content = ref('')
@@ -139,6 +221,154 @@ const shareAllowDownload = ref(true)
 const shareUrl = ref('')
 let autoTimer = null
 
+// ===== 版本历史 / 附件 / 评论面板 =====
+const currentUserId = computed(() => userStore.user?.id || null)
+const versions = ref([])
+const versionsLoading = ref(false)
+const versionDiff = ref([])
+const attachments = ref([])
+const selectedFile = ref(null)
+const fileInput = ref(null)
+const uploading = ref(false)
+const comments = ref([])
+const newComment = ref('')
+const commenting = ref(false)
+
+function togglePanel(name) {
+  const map = { ai: showAIPanel, version: showVersionPanel, attachments: showAttachments, comments: showComments }
+  const next = !map[name].value
+  Object.values(map).forEach(r => { r.value = false })
+  map[name].value = next
+  if (!next) return
+  if (name === 'version') loadVersions()
+  if (name === 'attachments') loadAttachments()
+  if (name === 'comments') loadComments()
+}
+
+function formatDateTime(d) {
+  if (!d) return ''
+  const dt = new Date(String(d).replace(' ', 'T'))
+  return isNaN(dt.getTime()) ? String(d) : dt.toLocaleString()
+}
+
+function formatSize(bytes) {
+  const n = Number(bytes) || 0
+  if (n < 1024) return n + ' B'
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB'
+  return (n / 1048576).toFixed(1) + ' MB'
+}
+
+function requireSaved() {
+  if (!noteId.value || noteId.value === 'new') {
+    alert('请先保存笔记')
+    return false
+  }
+  return true
+}
+
+async function loadVersions() {
+  if (!requireSaved()) return
+  versionsLoading.value = true
+  const r = await versionApi.list(noteId.value, 50, 0)
+  versionsLoading.value = false
+  if (r.success) {
+    versions.value = r.versions || []
+  } else {
+    versions.value = []
+    alert(r.message || '加载版本失败')
+  }
+}
+
+async function rollbackVersion(v) {
+  if (!confirm(`确定回滚到版本 #${v.version_number} 吗？`)) return
+  const r = await versionApi.rollback(noteId.value, v.id)
+  if (r.success) {
+    await loadNote()
+    await loadVersions()
+    alert('已回滚到所选版本')
+  } else {
+    alert(r.message || '回滚失败')
+  }
+}
+
+async function compareVersion(vNew, vOld) {
+  const r = await versionApi.compare(vOld.id, vNew.id)
+  if (r.success) {
+    versionDiff.value = r.diff || []
+    if (!versionDiff.value.length) alert('两个版本内容相同')
+  } else {
+    versionDiff.value = []
+    alert(r.message || '对比失败')
+  }
+}
+
+async function deleteVersion(v) {
+  if (!confirm(`确定删除版本 #${v.version_number} 吗？`)) return
+  const r = await versionApi.delete(v.id)
+  if (r.success) loadVersions()
+  else alert(r.message || '删除失败')
+}
+
+async function loadAttachments() {
+  if (!requireSaved()) return
+  const r = await attachmentsApi.list(noteId.value)
+  if (r.success) attachments.value = r.attachments || []
+  else alert(r.message || '加载附件失败')
+}
+
+function onFileChange(e) {
+  selectedFile.value = e.target.files?.[0] || null
+}
+
+async function uploadAttachment() {
+  if (!selectedFile.value) return
+  uploading.value = true
+  const r = await attachmentsApi.upload(noteId.value, selectedFile.value)
+  uploading.value = false
+  if (r.success) {
+    selectedFile.value = null
+    if (fileInput.value) fileInput.value.value = ''
+    loadAttachments()
+  } else {
+    alert(r.message || '上传失败')
+  }
+}
+
+async function deleteAttachment(id) {
+  if (!confirm('确定删除此附件？')) return
+  const r = await attachmentsApi.delete(id)
+  if (r.success) loadAttachments()
+  else alert(r.message || '删除失败')
+}
+
+async function loadComments() {
+  if (!requireSaved()) return
+  const r = await commentsApi.list(noteId.value)
+  if (r.success) comments.value = r.comments || []
+  else alert(r.message || '加载评论失败')
+}
+
+async function addComment() {
+  const text = newComment.value.trim()
+  if (!text) return
+  commenting.value = true
+  const r = await commentsApi.add(noteId.value, text)
+  commenting.value = false
+  if (r.success) {
+    newComment.value = ''
+    loadComments()
+  } else {
+    alert(r.message || '评论失败')
+  }
+}
+
+async function deleteComment(id) {
+  if (!confirm('确定删除此评论？')) return
+  const r = await commentsApi.delete(id)
+  if (r.success) loadComments()
+  else alert(r.message || '删除失败')
+}
+
 async function loadNote() {
   if (noteId.value && noteId.value !== 'new') {
     const r = await notesStore.fetchNote(noteId.value)
@@ -150,6 +380,7 @@ async function loadNote() {
 }
 
 onMounted(async () => {
+  if (!userStore.user) await userStore.fetchCurrentUser()
   await loadNote()
   try {
     const cfg = await aiApi.config()
@@ -322,4 +553,36 @@ async function deleteNote() {
 .btn-ghost:hover { background: var(--hover-bg); color: var(--text-primary); }
 .btn-primary { padding: 8px 16px; background: var(--accent-gold); border: none; border-radius: 6px; color: var(--primary-bg); cursor: pointer; font-size: 14px; font-weight: 500; }
 .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* 版本 / 附件 / 评论面板 */
+.panel-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.panel-header h3 { font-size: 16px; margin: 0; }
+.panel-empty { color: var(--text-muted); font-size: 13px; text-align: center; padding: 24px 0; }
+.btn-xs { padding: 4px 8px; font-size: 12px; border: 1px solid var(--border-color); border-radius: 4px; background: var(--hover-bg); color: var(--text-secondary); cursor: pointer; }
+.btn-xs.primary { background: var(--accent-gold); color: var(--primary-bg); border-color: var(--accent-gold); }
+.btn-xs.danger { color: var(--danger); border-color: var(--danger); background: transparent; }
+.btn-xs:disabled { opacity: 0.5; cursor: not-allowed; }
+.version-item { padding: 10px; border: 1px solid var(--border-color); border-radius: 8px; margin-bottom: 8px; background: var(--primary-bg); }
+.version-meta { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.version-meta small { color: var(--text-muted); font-size: 11px; }
+.version-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.diff-box { margin-top: 12px; padding: 10px; background: var(--primary-bg); border: 1px solid var(--border-color); border-radius: 8px; max-height: 260px; overflow: auto; }
+.diff-box h4 { font-size: 13px; margin-bottom: 8px; color: var(--text-secondary); }
+.diff-line { display: flex; flex-direction: column; font-size: 12px; margin-bottom: 6px; word-break: break-all; }
+.diff-line-no { color: var(--text-muted); }
+.diff-old { color: #e57373; }
+.diff-new { color: #81c784; }
+.upload-row { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.upload-row input[type="file"] { font-size: 12px; color: var(--text-secondary); }
+.attachment-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 8px; background: var(--primary-bg); }
+.attachment-info { display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
+.attachment-info a { color: var(--accent-gold); font-size: 13px; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-info small { color: var(--text-muted); font-size: 11px; }
+.comment-item { padding: 10px; border: 1px solid var(--border-color); border-radius: 8px; margin-bottom: 8px; background: var(--primary-bg); font-size: 13px; }
+.comment-head { display: flex; justify-content: space-between; margin-bottom: 4px; }
+.comment-head small { color: var(--text-muted); font-size: 11px; }
+.comment-body { margin-bottom: 6px; white-space: pre-wrap; word-break: break-word; }
+.comment-reply { margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--border-color); color: var(--text-secondary); font-size: 12px; }
+.comment-form { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.comment-form textarea { width: 100%; padding: 8px; background: var(--primary-bg); border: 1px solid var(--border-color); border-radius: 6px; color: var(--text-primary); font-size: 13px; resize: vertical; }
 </style>

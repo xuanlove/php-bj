@@ -71,10 +71,49 @@ class UserSettings {
             $values = [];
             
             foreach ($settings as $key => $value) {
-                if (in_array($key, $allowedFields)) {
-                    $updates[] = "`$key` = ?";
-                    $values[] = $value;
+                if (!in_array($key, $allowedFields, true)) {
+                    continue;
                 }
+                switch ($key) {
+                    case 'theme':
+                        if (!in_array($value, ['light', 'dark', 'auto'], true)) {
+                            return ['success' => false, 'message' => '无效的主题值'];
+                        }
+                        break;
+                    case 'editor_font_size':
+                        $value = intval($value);
+                        if ($value < 10 || $value > 32) {
+                            return ['success' => false, 'message' => '字号需在 10-32 之间'];
+                        }
+                        break;
+                    case 'editor_tab_size':
+                        $value = intval($value);
+                        if (!in_array($value, [2, 4, 8], true)) {
+                            return ['success' => false, 'message' => 'Tab 大小仅支持 2/4/8'];
+                        }
+                        break;
+                    case 'auto_save':
+                    case 'email_notifications':
+                        $value = $value ? 1 : 0;
+                        break;
+                    case 'auto_save_interval':
+                        $value = intval($value);
+                        if ($value < 5 || $value > 3600) {
+                            return ['success' => false, 'message' => '自动保存间隔需在 5-3600 秒之间'];
+                        }
+                        break;
+                    case 'template':
+                        $value = sanitizeInput((string)$value);
+                        if (mb_strlen($value) > 50) {
+                            return ['success' => false, 'message' => '模板名称过长'];
+                        }
+                        break;
+                    default:
+                        $value = sanitizeInput((string)$value);
+                        break;
+                }
+                $updates[] = "`$key` = ?";
+                $values[] = $value;
             }
             
             if (empty($updates)) {

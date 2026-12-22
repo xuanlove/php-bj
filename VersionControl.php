@@ -30,6 +30,51 @@ class VersionControl {
      */
     public function saveVersion($note_id, $user_id, $noteData, $changeSummary = '') {
         try {
+            // 验证笔记存在且当前用户有写入权限（所有者 / 可编辑协作者 / 团队可写成员）
+            $noteStmt = $this->db->prepare(
+                "SELECT id, user_id, title, content, content_type FROM notes WHERE id = ? AND deleted_at IS NULL"
+            );
+            $noteStmt->execute([$note_id]);
+            $note = $noteStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$note) {
+                return ['success' => false, 'message' => '笔记不存在'];
+            }
+
+            $allowed = ((int)$note['user_id'] === (int)$user_id);
+            if (!$allowed) {
+                $shareStmt = $this->db->prepare(
+                    "SELECT permission FROM note_shares WHERE note_id = ? AND shared_with_id = ?"
+                );
+                $shareStmt->execute([$note_id, $user_id]);
+                $perm = $shareStmt->fetchColumn();
+                if ($perm === 'edit') {
+                    $allowed = true;
+                }
+            }
+            if (!$allowed) {
+                $teamStmt = $this->db->prepare(
+                    "SELECT tnp.permission FROM team_note_permissions tnp
+                     JOIN team_members tm ON tnp.team_id = tm.team_id
+                     WHERE tnp.note_id = ? AND tm.user_id = ?
+                     AND tnp.permission IN ('edit', 'write', 'admin')"
+                );
+                $teamStmt->execute([$note_id, $user_id]);
+                if ($teamStmt->fetch()) {
+                    $allowed = true;
+                }
+            }
+            if (!$allowed) {
+                return ['success' => false, 'message' => '没有权限保存此笔记的版本'];
+            }
+
+            // 前端未传标题/类型时从笔记表补齐，避免 title=NULL 导致回滚失败
+            $title = $noteData['title'] ?? $note['title'];
+            $content = $noteData['content'] ?? $note['content'];
+            $contentType = $noteData['content_type'] ?? $note['content_type'] ?? 'markdown';
+            if (!in_array($contentType, ['markdown', 'richtext'], true)) {
+                $contentType = 'markdown';
+            }
+
             // 获取当前最大版本号
             $stmt = $this->db->prepare(
                 "SELECT COALESCE(MAX(version_number), 0) as max_version 
@@ -54,9 +99,9 @@ class VersionControl {
                 $note_id,
                 $user_id,
                 $newVersion,
-                $noteData['title'] ?? null,
-                $noteData['content'] ?? '',
-                $noteData['content_type'] ?? 'markdown',
+                $title,
+                $content,
+                $contentType,
                 sanitizeInput($changeSummary)
             ]);
             
@@ -81,7 +126,9 @@ class VersionControl {
             ];
             
         } catch (Exception $e) {
-            $this->db->rollBack();
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
             error_log("保存版本失败: " . $e->getMessage());
             return ['success' => false, 'message' => '保存版本失败'];
         }
@@ -204,6 +251,17 @@ class VersionControl {
             if (!$version) {
                 return ['success' => false, 'message' => '版本不存在'];
             }
+
+            // 旧版本可能缺少标题/类型（兼容历史数据），回退到当前笔记值
+            $curStmt = $this->db->prepare("SELECT title, content_type FROM notes WHERE id = ?");
+            $curStmt->execute([$note_id]);
+            $currentNote = $curStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+            $versionTitle = ($version['title'] !== null && $version['title'] !== '')
+                ? $version['title']
+                : ($currentNote['title'] ?? 'Untitled');
+            $versionType = in_array($version['content_type'] ?? '', ['markdown', 'richtext'], true)
+                ? $version['content_type']
+                : ($currentNote['content_type'] ?? 'markdown');
             
             // 开始事务
             $this->db->beginTransaction();
@@ -215,9 +273,9 @@ class VersionControl {
                  WHERE id = ?"
             );
             $stmt->execute([
-                $version['title'],
+                $versionTitle,
                 $version['content'],
-                $version['content_type'],
+                $versionType,
                 $note_id
             ]);
             
@@ -241,9 +299,9 @@ class VersionControl {
                 $note_id,
                 $user_id,
                 $newVersion,
-                $version['title'],
+                $versionTitle,
                 $version['content'],
-                $version['content_type'],
+                $versionType,
                 "回滚到版本 #{$version['version_number']}"
             ]);
             
@@ -310,6 +368,10 @@ class VersionControl {
             
             if (!$v1 || !$v2) {
                 return ['success' => false, 'message' => '版本不存在'];
+            }
+
+            if ((int)$v1['note_id'] !== (int)$v2['note_id']) {
+                return ['success' => false, 'message' => '只能对比同一笔记的版本'];
             }
             
             // 计算差异

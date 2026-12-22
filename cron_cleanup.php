@@ -26,9 +26,15 @@
  * 0 2 * * * php /path/to/cron_cleanup.php
  */
 
+// 仅允许 CLI 运行，禁止通过 Web 触发清理任务
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    exit('Forbidden: CLI only');
+}
+
 // 设置错误报告
 error_reporting(E_ALL);
-ini_set('display_errors', 1);
+ini_set('display_errors', 0);
 
 // 设置时区
 date_default_timezone_set('Asia/Shanghai');

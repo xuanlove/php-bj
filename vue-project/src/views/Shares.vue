@@ -9,7 +9,7 @@
       <div v-else class="shares-list">
         <div v-for="s in publicShares" :key="s.id" class="share-item">
           <div class="share-info">
-            <h3>{{ s.note_title || '笔记' }}</h3>
+            <h3>{{ s.title || '笔记' }}</h3>
             <p>{{ s.share_token?.substring(0, 12) }}...</p>
             <small v-if="s.expires_at">有效期至: {{ formatDate(s.expires_at) }}</small>
             <small>访问量: {{ s.view_count || 0 }}</small>
@@ -29,8 +29,8 @@
         <div v-if="sentShares.length === 0" class="empty">暂无协作</div>
         <div v-for="s in sentShares" :key="s.id" class="share-item">
           <div class="share-info">
-            <h3>{{ s.note_title || '笔记 #' + s.note_id }}</h3>
-            <small>共享给: {{ s.shared_with_username || '用户' }}</small>
+            <h3>{{ s.title || '笔记 #' + s.note_id }}</h3>
+            <small>共享给: {{ s.shared_with_name || '用户' }}</small>
             <small>权限: {{ s.permission === 'edit' ? '可编辑' : '只读' }}</small>
           </div>
           <button class="btn btn-danger btn-sm" @click="revokeShare(s.id)">撤销</button>
@@ -40,8 +40,8 @@
         <div v-if="receivedShares.length === 0" class="empty">暂无协作</div>
         <div v-for="s in receivedShares" :key="s.id" class="share-item">
           <div class="share-info">
-            <h3>{{ s.note_title || '笔记 #' + s.note_id }}</h3>
-            <small>来自: {{ s.owner_username || '用户' }}</small>
+            <h3>{{ s.title || '笔记 #' + s.note_id }}</h3>
+            <small>来自: {{ s.owner_name || '用户' }}</small>
             <small>权限: {{ s.permission === 'edit' ? '可编辑' : '只读' }}</small>
           </div>
         </div>

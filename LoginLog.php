@@ -31,8 +31,8 @@ class LoginLog {
      */
     public function logLogin($user_id, $username, $status, $failureReason = null) {
         try {
-            $ipAddress = $_SERVER['REMOTE_ADDR'];
-            $userAgent = $_SERVER['HTTP_USER_AGENT'];
+            $ipAddress = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
+            $userAgent = $_SERVER['HTTP_USER_AGENT'] ?? '';
             $location = $this->getIPLocation($ipAddress);
             
             $stmt = $this->db->prepare(
@@ -68,15 +68,15 @@ class LoginLog {
      */
     public function isLockedOut($username, $ipAddress) {
         try {
-            // 检查用户名锁定
+            // 检查用户名锁定（用户名 + IP 维度，避免他人从其他 IP 恶意锁号）
             $stmt = $this->db->prepare(
                 "SELECT COUNT(*) as attempts, MAX(created_at) as last_attempt
                  FROM login_logs 
-                 WHERE username = ? 
+                 WHERE username = ? AND ip_address = ?
                  AND login_status = 'failed'
                  AND created_at > DATE_SUB(NOW(), INTERVAL ? SECOND)"
             );
-            $stmt->execute([$username, $this->lockoutDuration]);
+            $stmt->execute([$username, $ipAddress, $this->lockoutDuration]);
             $result = $stmt->fetch(PDO::FETCH_ASSOC);
             
             if ($result['attempts'] >= $this->maxLoginAttempts) {
@@ -268,16 +268,13 @@ class LoginLog {
      */
     public function clearFailedAttempts($username, $ipAddress) {
         try {
-            $cutoff = time() - $this->lockoutDuration;
-            $cutoffDate = date('Y-m-d H:i:s', $cutoff);
-            
+            // 登录成功后清除该用户/该 IP 的失败记录，避免历史失败影响后续登录
             $stmt = $this->db->prepare(
                 "DELETE FROM login_logs 
                  WHERE (username = ? OR ip_address = ?) 
-                 AND login_status = 'failed' 
-                 AND created_at < ?"
+                 AND login_status = 'failed'"
             );
-            $stmt->execute([$username, $ipAddress, $cutoffDate]);
+            $stmt->execute([$username, $ipAddress]);
         } catch (Exception $e) {
             error_log("清除失败登录计数失败: " . $e->getMessage());
         }
@@ -290,23 +287,8 @@ class LoginLog {
      * @return string
      */
     private function getIPLocation($ip) {
-        try {
-            $context = stream_context_create(['http' => ['timeout' => 3]]);
-            $url = "http://ip-api.com/json/{$ip}?lang=zh-CN";
-            $response = @file_get_contents($url, false, $context);
-            
-            if ($response) {
-                $data = json_decode($response, true);
-                if (is_array($data) && ($data['status'] ?? '') === 'success') {
-                    return ($data['city'] ?? 'Unknown') . ', ' . ($data['country'] ?? 'Unknown');
-                }
-            }
-            
-            return 'Unknown';
-            
-        } catch (Exception $e) {
-            return 'Unknown';
-        }
+        // 不再同步请求第三方 IP 归属地接口：避免登录延迟与用户 IP 外泄
+        return 'Unknown';
     }
     
     /**

@@ -39,28 +39,6 @@ class Share {
                 return ['success' => false, 'message' => '笔记不存在或没有权限'];
             }
             
-            // 检查是否已有有效分享
-            $stmt = $this->db->prepare(
-                "SELECT id, share_token FROM shared_notes 
-                 WHERE note_id = ? AND user_id = ? 
-                 AND (expires_at IS NULL OR expires_at > NOW())
-                 LIMIT 1"
-            );
-            $stmt->execute([$note_id, $user_id]);
-            $existing = $stmt->fetch();
-            
-            if ($existing) {
-                return [
-                    'success' => true, 
-                    'share_id' => $existing['id'],
-                    'share_token' => $existing['share_token'],
-                    'message' => '该笔记已有有效分享链接'
-                ];
-            }
-            
-            // 生成分享token
-            $token = bin2hex(random_bytes(32));
-            
             // 处理密码
             $password = null;
             if (!empty($options['password'])) {
@@ -78,6 +56,34 @@ class Share {
             }
             
             $allow_download = isset($options['allow_download']) ? (bool)$options['allow_download'] : true;
+
+            // 检查是否已有有效分享：同步更新其密码/过期时间/下载权限，避免新选项被忽略
+            $stmt = $this->db->prepare(
+                "SELECT id, share_token FROM shared_notes 
+                 WHERE note_id = ? AND user_id = ? 
+                 AND (expires_at IS NULL OR expires_at > NOW())
+                 LIMIT 1"
+            );
+            $stmt->execute([$note_id, $user_id]);
+            $existing = $stmt->fetch();
+            
+            if ($existing) {
+                $upd = $this->db->prepare(
+                    "UPDATE shared_notes SET password_hash = ?, expires_at = ?, allow_download = ? WHERE id = ?"
+                );
+                $upd->execute([$password, $expires_at, (int)$allow_download, $existing['id']]);
+                return [
+                    'success' => true, 
+                    'share_id' => $existing['id'],
+                    'share_token' => $existing['share_token'],
+                    'expires_at' => $expires_at,
+                    'allow_download' => $allow_download,
+                    'message' => '该笔记已有有效分享链接，已更新分享设置'
+                ];
+            }
+            
+            // 生成分享token
+            $token = bin2hex(random_bytes(32));
             
             $stmt = $this->db->prepare(
                 "INSERT INTO shared_notes (note_id, user_id, share_token, password_hash, expires_at, allow_download) 
@@ -135,9 +141,11 @@ class Share {
                 $expired = true;
             }
             
-            // 更新访问计数
-            $this->db->prepare("UPDATE shared_notes SET view_count = view_count + 1 WHERE id = ?")
-                      ->execute([$share['id']]);
+            // 仅未过期分享计入访问量
+            if (!$expired) {
+                $this->db->prepare("UPDATE shared_notes SET view_count = view_count + 1 WHERE id = ?")
+                          ->execute([$share['id']]);
+            }
             
             return [
                 'success' => true,
@@ -204,7 +212,9 @@ class Share {
                 'content' => [
                     'title' => $share['title'],
                     'content' => $share['content'],
-                    'content_type' => $share['content_type']
+                    'content_type' => $share['content_type'],
+                    'allow_download' => (bool)$share['allow_download'],
+                    'expires_at' => $share['expires_at']
                 ]
             ];
             

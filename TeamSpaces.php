@@ -186,11 +186,14 @@ class TeamSpaces {
             return ['success' => false, 'message' => '需要管理员权限'];
         }
         
-        $email = sanitizeInput($data['email'] ?? '');
+        $email = trim((string)($data['email'] ?? ''));
         $role = $data['role'] ?? 'member';
         
-        if (!in_array($role, ['admin', 'member'])) {
+        if (!in_array($role, ['admin', 'member'], true)) {
             $role = 'member';
+        }
+        if (!validateEmail($email)) {
+            return ['success' => false, 'message' => '邮箱格式不正确'];
         }
         
         // 检查邮箱是否已注册
@@ -237,6 +240,11 @@ class TeamSpaces {
         if (!in_array($role, ['admin', 'member'], true)) {
             return ['success' => false, 'message' => '无效的角色'];
         }
+        $uStmt = $this->db->prepare("SELECT id FROM users WHERE id = ? AND status = 'active'");
+        $uStmt->execute([$target_user_id]);
+        if (!$uStmt->fetch()) {
+            return ['success' => false, 'message' => '用户不存在或已被禁用'];
+        }
 
         try {
             $stmt = $this->db->prepare(
@@ -273,6 +281,9 @@ class TeamSpaces {
             "DELETE FROM team_members WHERE team_id = ? AND user_id = ?"
         );
         $stmt->execute([$team_id, $target_member_id]);
+        if ($stmt->rowCount() === 0) {
+            return ['success' => false, 'message' => '成员不存在'];
+        }
         
         return ['success' => true, 'message' => '成员已移除'];
     }
@@ -294,6 +305,9 @@ class TeamSpaces {
             "UPDATE team_members SET role = ? WHERE team_id = ? AND user_id = ? AND role != 'owner'"
         );
         $stmt->execute([$new_role, $team_id, $target_member_id]);
+        if ($stmt->rowCount() === 0) {
+            return ['success' => false, 'message' => '成员不存在或不能修改所有者角色'];
+        }
         
         return ['success' => true, 'message' => '角色已更新'];
     }
@@ -310,6 +324,14 @@ class TeamSpaces {
         
         if (!$invite) {
             return ['success' => false, 'message' => '邀请已过期或不存在'];
+        }
+
+        // 邀请仅限被邀请邮箱的账号接受
+        $userStmt = $this->db->prepare("SELECT email FROM users WHERE id = ?");
+        $userStmt->execute([$user_id]);
+        $userEmail = $userStmt->fetchColumn();
+        if (!$userEmail || strcasecmp(trim($userEmail), trim($invite['email'])) !== 0) {
+            return ['success' => false, 'message' => '邀请邮箱与当前账号不一致'];
         }
         
         $this->db->beginTransaction();
@@ -345,10 +367,17 @@ class TeamSpaces {
         }
         
         $name = sanitizeInput($data['name'] ?? '');
-        $parent_id = isset($data['parent_id']) ? intval($data['parent_id']) : null;
+        $parent_id = !empty($data['parent_id']) ? intval($data['parent_id']) : null;
         
         if (empty($name)) {
             return ['success' => false, 'message' => '文件夹名称不能为空'];
+        }
+        if ($parent_id !== null) {
+            $pStmt = $this->db->prepare("SELECT id FROM team_folders WHERE id = ? AND team_id = ?");
+            $pStmt->execute([$parent_id, $team_id]);
+            if (!$pStmt->fetch()) {
+                return ['success' => false, 'message' => '父文件夹不存在或不属于该团队'];
+            }
         }
         
         $stmt = $this->db->prepare(

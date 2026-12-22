@@ -50,6 +50,7 @@ api.interceptors.response.use(r => r.data, async e => {
 
 export const authApi = {
   login: d => api.post('/', { action: 'login', ...d }),
+  login2fa: d => api.post('/', { action: 'login_2fa', ...d }),
   logout: () => api.post('/', { action: 'logout' }),
   currentUser: () => api.get('/', { params: { action: 'current_user' } }),
   register: d => api.post('/', { action: 'register', ...d }),
@@ -67,6 +68,7 @@ export const notesApi = {
   delete: id => api.post('/', { action: 'notes_delete', note_id: id }),
   search: k => api.get('/', { params: { action: 'notes_search', keyword: k } }),
   noteExport: (id, fmt) => api.get('/', { params: { action: 'notes_export', note_id: id, format: fmt } }),
+  batchExport: (ids, fmt) => api.post('/', { action: 'notes_batch_export', note_ids: ids, format: fmt }),
 }
 
 export const foldersApi = {
@@ -163,7 +165,7 @@ export const templatesApi = {
   create: d => api.post('/', { action: 'templates_create', ...d }),
   update: (id, d) => api.post('/', { action: 'templates_update', template_id: id, ...d }),
   delete: id => api.post('/', { action: 'templates_delete', template_id: id }),
-  use: id => api.get('/', { params: { action: 'templates_use', template_id: id } }),
+  use: id => api.post('/', { action: 'templates_use', template_id: id }),
   duplicate: id => api.post('/', { action: 'templates_duplicate', template_id: id }),
   categories: () => api.get('/', { params: { action: 'templates_categories' } }),
 }

@@ -22,7 +22,19 @@ class Notes {
         $title = sanitizeInput($data['title'] ?? 'Untitled');
         $content = $data['content'] ?? '';
         $content_type = $data['content_type'] ?? 'markdown';
+        if (!in_array($content_type, ['markdown', 'richtext'], true)) {
+            $content_type = 'markdown';
+        }
         $folder_id = isset($data['folder_id']) ? intval($data['folder_id']) : null;
+        if ($folder_id !== null && $folder_id > 0) {
+            $fStmt = $this->db->prepare("SELECT id FROM folders WHERE id = ? AND user_id = ?");
+            $fStmt->execute([$folder_id, $user_id]);
+            if (!$fStmt->fetch()) {
+                return ['success' => false, 'message' => '目标文件夹不存在或没有权限'];
+            }
+        } else {
+            $folder_id = null;
+        }
         $tags = isset($data['tags']) ? json_encode($data['tags']) : null;
         
         $stmt = $this->db->prepare(
@@ -72,8 +84,24 @@ class Notes {
         foreach ($data as $key => $value) {
             // 严格验证字段名是否在白名单中
             if (in_array($key, $allowed_fields)) {
-                // 输入过滤
-                if ($key !== 'content') {  // 内容不过滤，保留原始格式
+                // 文件夹归属校验
+                if ($key === 'folder_id') {
+                    $fid = intval($value);
+                    if ($fid <= 0) {
+                        $value = null;
+                    } else {
+                        $fStmt = $this->db->prepare("SELECT id FROM folders WHERE id = ? AND user_id = ?");
+                        $fStmt->execute([$fid, $user_id]);
+                        if (!$fStmt->fetch()) {
+                            return ['success' => false, 'message' => '目标文件夹不存在或没有权限'];
+                        }
+                        $value = $fid;
+                    }
+                } elseif ($key === 'content_type') {
+                    if (!in_array($value, ['markdown', 'richtext'], true)) {
+                        return ['success' => false, 'message' => '无效的内容类型'];
+                    }
+                } elseif ($key !== 'content') {  // 内容不过滤，保留原始格式
                     $value = sanitizeInput($value);
                 }
                 
@@ -181,13 +209,14 @@ class Notes {
             $attStmt->execute([$note_id]);
             $attachments = $attStmt->fetchAll();
             
-            // 转换路径为相对路径
+            // 转换路径为相对路径，并提供带鉴权的下载地址
             foreach ($attachments as &$att) {
                 $att['file_path'] = str_replace(
                     [rtrim(__DIR__, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR, '\\'],
                     ['', '/'],
                     $att['file_path']
                 );
+                $att['url'] = 'api.php?action=attachment_download&id=' . $att['id'];
             }
             $note['attachments'] = $attachments;
             
@@ -219,8 +248,9 @@ class Notes {
         }
         
         if (isset($filters['search']) && !empty($filters['search'])) {
-            $where[] = "(title LIKE ? OR content LIKE ?)";
-            $search_term = '%' . $filters['search'] . '%';
+            $where[] = "(title LIKE ? ESCAPE '!' OR content LIKE ? ESCAPE '!')";
+            $escaped = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $filters['search']);
+            $search_term = '%' . $escaped . '%';
             $params[] = $search_term;
             $params[] = $search_term;
         }
@@ -266,6 +296,10 @@ class Notes {
             
             foreach ($notes as &$note) {
                 $note['attachments'] = $grouped[$note['id']] ?? [];
+                foreach ($note['attachments'] as &$att) {
+                    $att['url'] = 'api.php?action=attachment_download&id=' . $att['id'];
+                }
+                unset($att);
             }
         }
         
@@ -274,14 +308,15 @@ class Notes {
     
     // 搜索笔记
     public function search($user_id, $keyword) {
-        $search_term = '%' . $keyword . '%';
+        $escaped = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], (string)$keyword);
+        $search_term = '%' . $escaped . '%';
 
         $sql = "SELECT * FROM notes 
              WHERE deleted_at IS NULL AND (
                  (user_id = ?) OR 
                  (id IN (SELECT note_id FROM note_shares WHERE shared_with_id = ?))
              )
-             AND (title LIKE ? OR content LIKE ?)
+             AND (title LIKE ? ESCAPE '!' OR content LIKE ? ESCAPE '!')
              ORDER BY updated_at DESC";
         $stmt = $this->db->prepare($sql);
         $stmt->execute([$user_id, $user_id, $search_term, $search_term]);
@@ -425,13 +460,14 @@ class Notes {
                     'filename' => $finalFilename,
                     'size' => $file['size']
                 ]);
+                $attachmentId = $this->db->lastInsertId();
                 return [
                     'success' => true,
-                    'attachment_id' => $this->db->lastInsertId(),
+                    'attachment_id' => $attachmentId,
                     'filename' => $finalFilename,
                     'original_filename' => $originalName,
-                    'file_path' => $relativePath,  // 返回相对路径给前端
-                    'url' => $relativePath,
+                    'file_path' => $relativePath,  // 相对路径（仅供展示/兼容）
+                    'url' => 'api.php?action=attachment_download&id=' . $attachmentId,
                     'message' => '附件上传成功'
                 ];
             } catch (Exception $e) {
@@ -469,7 +505,7 @@ class Notes {
         $stmt->execute([$note_id]);
         $attachments = $stmt->fetchAll();
         
-        // 将绝对路径转换为程序主目录相对路径
+        // 将绝对路径转换为程序主目录相对路径，并提供带鉴权的下载地址
         $basePath = rtrim(__DIR__, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
         foreach ($attachments as &$att) {
             if (!empty($att['file_path'])) {
@@ -478,6 +514,7 @@ class Notes {
                 // 统一使用正斜杠，兼容Web路径
                 $att['file_path'] = str_replace('\\', '/', $att['file_path']);
             }
+            $att['url'] = 'api.php?action=attachment_download&id=' . $att['id'];
         }
         
         return ['success' => true, 'attachments' => $attachments];
@@ -513,11 +550,23 @@ class Notes {
     
     // 创建文件夹
     public function createFolder($user_id, $name, $parent_id = null) {
+        $name = sanitizeInput($name ?? '');
+        if ($name === '') {
+            return ['success' => false, 'message' => '文件夹名称不能为空'];
+        }
         // parent_id 为 0 或空字符串时视为顶层文件夹，转成 NULL 以满足外键约束
         if ($parent_id !== null && $parent_id !== '' && !is_numeric($parent_id)) {
             return ['success' => false, 'message' => '无效的父文件夹'];
         }
         $parent_id = ($parent_id === null || $parent_id === '' || intval($parent_id) === 0) ? null : intval($parent_id);
+
+        if ($parent_id !== null) {
+            $pStmt = $this->db->prepare("SELECT id FROM folders WHERE id = ? AND user_id = ?");
+            $pStmt->execute([$parent_id, $user_id]);
+            if (!$pStmt->fetch()) {
+                return ['success' => false, 'message' => '父文件夹不存在或没有权限'];
+            }
+        }
 
         $stmt = $this->db->prepare("INSERT INTO folders (user_id, name, parent_id) VALUES (?, ?, ?)");
         try {
@@ -533,7 +582,7 @@ class Notes {
     public function getFolders($user_id) {
         $stmt = $this->db->prepare(
             "SELECT f.*,
-                    (SELECT COUNT(*) FROM notes WHERE folder_id = f.id) as note_count
+                    (SELECT COUNT(*) FROM notes WHERE folder_id = f.id AND deleted_at IS NULL) as note_count
              FROM folders f
              WHERE f.user_id = ?
              ORDER BY f.name"
@@ -558,6 +607,28 @@ class Notes {
 
         foreach ($data as $key => $value) {
             if (in_array($key, $allowed_fields)) {
+                if ($key === 'parent_id') {
+                    if ($value === null || $value === '' || intval($value) === 0) {
+                        $value = null;
+                    } else {
+                        $pid = intval($value);
+                        if ($pid === (int)$folder_id) {
+                            return ['success' => false, 'message' => '不能将文件夹移动到自身'];
+                        }
+                        $pStmt = $this->db->prepare("SELECT id FROM folders WHERE id = ? AND user_id = ?");
+                        $pStmt->execute([$pid, $user_id]);
+                        if (!$pStmt->fetch()) {
+                            return ['success' => false, 'message' => '父文件夹不存在或没有权限'];
+                        }
+                        // 防止形成循环层级
+                        if (in_array($pid, $this->getDescendantFolderIds($folder_id, $user_id), true)) {
+                            return ['success' => false, 'message' => '不能将文件夹移动到其子文件夹下'];
+                        }
+                        $value = $pid;
+                    }
+                } else {
+                    $value = sanitizeInput($value);
+                }
                 $updates[] = "`" . $key . "` = ?";
                 $values[] = $value;
             }
@@ -580,6 +651,25 @@ class Notes {
         }
     }
 
+    // 获取某文件夹的所有子孙文件夹 ID
+    private function getDescendantFolderIds($folder_id, $user_id) {
+        $result = [];
+        $queue = [(int)$folder_id];
+        $stmt = $this->db->prepare("SELECT id FROM folders WHERE parent_id = ? AND user_id = ?");
+        while (!empty($queue)) {
+            $current = array_shift($queue);
+            $stmt->execute([$current, $user_id]);
+            foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $childId) {
+                $childId = (int)$childId;
+                if (!in_array($childId, $result, true)) {
+                    $result[] = $childId;
+                    $queue[] = $childId;
+                }
+            }
+        }
+        return $result;
+    }
+
     // 删除文件夹
     public function deleteFolder($folder_id, $user_id) {
         // 验证文件夹所有权
@@ -589,16 +679,20 @@ class Notes {
             return ['success' => false, 'message' => '文件夹不存在或没有权限'];
         }
 
-        // 检查文件夹是否有笔记
-        $stmt = $this->db->prepare("SELECT COUNT(*) as count FROM notes WHERE folder_id = ?");
-        $stmt->execute([$folder_id]);
-        $count = $stmt->fetch()['count'];
+        // 检查文件夹及子文件夹中是否有笔记，避免级联删除后产生悬空 folder_id
+        $folderIds = array_merge([(int)$folder_id], $this->getDescendantFolderIds($folder_id, $user_id));
+        $placeholders = implode(',', array_fill(0, count($folderIds), '?'));
+        $stmt = $this->db->prepare(
+            "SELECT COUNT(*) as count FROM notes WHERE folder_id IN ($placeholders) AND deleted_at IS NULL"
+        );
+        $stmt->execute($folderIds);
+        $count = (int)$stmt->fetch()['count'];
 
         if ($count > 0) {
-            return ['success' => false, 'message' => '文件夹中仍有 ' . $count . ' 篇笔记，请先移出'];
+            return ['success' => false, 'message' => '文件夹（含子文件夹）中仍有 ' . $count . ' 篇笔记，请先移出'];
         }
 
-        // 删除文件夹
+        // 删除文件夹（子文件夹由外键级联删除）
         $stmt = $this->db->prepare("DELETE FROM folders WHERE id = ?");
         try {
             $stmt->execute([$folder_id]);
@@ -607,6 +701,23 @@ class Notes {
             error_log("删除文件夹失败: " . $e->getMessage());
             return ['success' => false, 'message' => '删除失败，请联系管理员'];
         }
+    }
+
+    /**
+     * 获取附件用于鉴权下载（所有者/协作者/团队成员均可）
+     */
+    public function getAttachmentForUser($attachment_id, $user_id) {
+        $stmt = $this->db->prepare("SELECT * FROM attachments WHERE id = ?");
+        $stmt->execute([$attachment_id]);
+        $attachment = $stmt->fetch();
+        if (!$attachment) {
+            return ['success' => false, 'message' => '附件不存在'];
+        }
+        $access = $this->verifyAccess($attachment['note_id'], $user_id);
+        if (!$access['allowed']) {
+            return ['success' => false, 'message' => '没有权限下载此附件'];
+        }
+        return ['success' => true, 'attachment' => $attachment];
     }
 
     // ===== 笔记导出 =====
@@ -770,9 +881,21 @@ HTML;
         $text = preg_replace('/\*\*(.+?)\*\*/', '<strong>$1</strong>', $text);
         $text = preg_replace('/\*(.+?)\*/', '<em>$1</em>', $text);
 
-        // 7. 图片、链接
-        $text = preg_replace('/!\[([^\]]*)\]\(([^)]+)\)/', '<img src="$2" alt="$1">', $text);
-        $text = preg_replace('/\[([^\]]+)\]\(([^)]+)\)/', '<a href="$2" target="_blank">$1</a>', $text);
+        // 7. 图片、链接（校验协议，阻止 javascript:/data: 等危险 URL）
+        $text = preg_replace_callback('/!\[([^\]]*)\]\(([^)]+)\)/', function ($m) {
+            $url = $m[2];
+            if (!$this->isSafeUrl($url, true)) {
+                return $m[0];
+            }
+            return '<img src="' . $url . '" alt="' . $m[1] . '">';
+        }, $text);
+        $text = preg_replace_callback('/\[([^\]]+)\]\(([^)]+)\)/', function ($m) {
+            $url = $m[2];
+            if (!$this->isSafeUrl($url, false)) {
+                return $m[0];
+            }
+            return '<a href="' . $url . '" target="_blank" rel="noopener noreferrer">' . $m[1] . '</a>';
+        }, $text);
 
         // 8. 行内代码
         $text = preg_replace('/`([^`]+)`/', '<code>$1</code>', $text);
@@ -888,6 +1011,29 @@ HTML;
         ];
     }
     
+    /**
+     * 校验链接/图片 URL 协议是否安全
+     */
+    private function isSafeUrl($url, $isImage = false) {
+        $url = trim((string)$url);
+        if ($url === '') {
+            return false;
+        }
+        // 相对路径与锚点
+        if (preg_match('#^(/|\#|\?|\./|\.\./|attachments/|uploads/)#i', $url)) {
+            return true;
+        }
+        $scheme = parse_url($url, PHP_URL_SCHEME);
+        if ($scheme === null || $scheme === false || $scheme === '') {
+            return true;
+        }
+        $scheme = strtolower($scheme);
+        if ($isImage) {
+            return in_array($scheme, ['http', 'https'], true);
+        }
+        return in_array($scheme, ['http', 'https', 'mailto'], true);
+    }
+
     /**
      * 清理文件名
      */

@@ -21,6 +21,12 @@
           <option value="closed">关闭注册</option>
         </select>
       </div>
+      <div class="form-group"><label>登录/注册验证码</label>
+        <select v-model="form.captcha_enabled" class="input">
+          <option value="true">启用</option>
+          <option value="false">关闭</option>
+        </select>
+      </div>
       <div class="form-group"><label>默认AI提供商</label>
         <select v-model="form.default_ai_provider" class="input">
           <option value="chatgpt">ChatGPT</option>
@@ -64,23 +70,38 @@ const loading = ref(false)
 const saving = ref(false)
 
 const defaultValues = {
-  registration_mode: 'invite', site_name: 'PHP笔记系统', site_description: '',
+  registration_mode: 'invite', captcha_enabled: 'true', site_name: 'PHP笔记系统', site_description: '',
   default_ai_provider: 'chatgpt', chatgpt_api_key: '', chatgpt_api_url: 'https://api.openai.com/v1',
   doubao_api_key: '', doubao_api_url: '', claude_api_key: '', claude_api_url: '',
   custom_openai_name: '', custom_openai_api_key: '', custom_openai_api_url: '', custom_openai_model: '',
   max_upload_size: 10, max_login_attempts: 5, login_lockout_duration: 900
 }
 
+const maskedKeyFields = ['chatgpt_api_key', 'doubao_api_key', 'claude_api_key', 'custom_openai_api_key']
+
 onMounted(async () => {
   loading.value = true
   const r = await adminApi.getSettings()
-  if (r.success) form.value = { ...defaultValues, ...r.settings }
+  if (r.success) {
+    const merged = { ...defaultValues, ...r.settings }
+    // 数据库以字节存储，界面以 MB 展示
+    const bytes = Number(merged.max_upload_size) || 0
+    merged.max_upload_size = bytes > 1024 ? Math.round(bytes / 1048576 * 100) / 100 : (bytes || 10)
+    form.value = merged
+  }
   loading.value = false
 })
 
 async function saveSettings() {
   saving.value = true
-  const r = await adminApi.saveSettings(form.value)
+  const payload = { ...form.value }
+  // 掩码占位符不回传，避免覆盖真实密钥（后端也会忽略）
+  for (const k of maskedKeyFields) {
+    if (payload[k] === '••••••••') delete payload[k]
+  }
+  // MB -> 字节
+  payload.max_upload_size = Math.round(Number(form.value.max_upload_size || 10) * 1048576)
+  const r = await adminApi.saveSettings(payload)
   saving.value = false
   alert(r.success ? '设置已保存' : r.message)
 }

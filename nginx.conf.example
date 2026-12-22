@@ -1,0 +1,36 @@
+# Nginx 生产环境安全配置示例
+# 将以下规则合并到你的 server { } 块中，root 指向项目根目录
+
+# 禁止访问隐藏文件、安装锁、文档、日志与清理脚本
+location ~ /\.(?!well-known) {
+    deny all;
+    return 403;
+}
+
+location ~ ^/(install\.lock|composer\.(json|lock)|README\.md|CHANGELOG\.md|API_DOCUMENTATION\.md|cron_cleanup\.php)$ {
+    deny all;
+    return 403;
+}
+
+location ^~ /logs/ {
+    deny all;
+    return 403;
+}
+
+# 附件目录禁止直接访问，统一走 api.php?action=attachment_download 鉴权下载
+location ^~ /attachments/ {
+    deny all;
+    return 403;
+}
+
+# 禁止上传目录执行 PHP
+location ~* ^/uploads/.*\.(php|phtml|php[0-9]?)$ {
+    deny all;
+    return 403;
+}
+
+# 禁止直接访问 .env（上面隐藏文件规则已覆盖，这里显式再声明一次）
+location ~* /\.env {
+    deny all;
+    return 403;
+}

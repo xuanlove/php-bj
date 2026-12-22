@@ -188,7 +188,9 @@ function testDatabase() {
         
         return ['success' => true, 'message' => '数据库连接成功'];
     } catch (PDOException $e) {
-        return ['success' => false, 'message' => $e->getMessage()];
+        // 不向前端暴露数据库主机/账号等细节，仅写日志
+        @error_log('安装测试数据库连接失败: ' . $e->getMessage());
+        return ['success' => false, 'message' => '数据库连接失败，请检查主机、端口、数据库名、用户名和密码'];
     }
 }
 
@@ -297,6 +299,12 @@ function installDatabase() {
             return '"' . addcslashes($v, '"\\') . '"';
         };
 
+        // 过滤 Host 头，避免 Host 注入写入 SITE_URL
+        $safeHost = preg_replace('/[^a-zA-Z0-9\.\-:\[\]]/', '', $_SERVER['HTTP_HOST'] ?? 'localhost');
+        if ($safeHost === '') {
+            $safeHost = 'localhost';
+        }
+
         $envContent = "# PHP笔记系统 环境配置（由安装程序自动生成）\n"
             . "# 生成时间: " . date('Y-m-d H:i:s') . "\n\n"
             . "DB_HOST=" . $config['host'] . "\n"
@@ -307,7 +315,7 @@ function installDatabase() {
             . "DB_CHARSET=utf8mb4\n\n"
             . "ENCRYPTION_KEY=" . $encryptionKey . "\n\n"
             . "ENVIRONMENT=production\n\n"
-            . "SITE_URL=http://" . ($_SERVER['HTTP_HOST'] ?? 'localhost') . dirname($_SERVER['SCRIPT_NAME'] ?? '/') . "\n";
+            . "SITE_URL=http://" . $safeHost . dirname($_SERVER['SCRIPT_NAME'] ?? '/') . "\n";
 
         // 备份原有 .env
         if (file_exists('.env')) {
@@ -317,6 +325,9 @@ function installDatabase() {
         file_put_contents('.env', $envContent);
         // 限制 .env 仅所有者可读写，防止数据库密码与加密密钥泄露
         @chmod('.env', 0600);
+
+        // 为运行时目录写入 Web 访问保护规则（Apache 环境生效；Nginx 见 README 配置）
+        writeSecurityHtaccess();
         
         // 清除Session中的数据库密码（安全措施）
         unset($_SESSION['db_config']);
@@ -397,11 +408,10 @@ function createAdmin() {
         // ========================================
         // 创建安装锁定文件（重要安全措施）
         // ========================================
+        // 不写入管理员邮箱、数据库名等敏感信息，减少安装锁泄露面
         $lock_content = [
             'installed_at' => date('Y-m-d H:i:s'),
             'admin_username' => $username,
-            'admin_email' => $email,
-            'database_name' => $db->query("SELECT DATABASE()")->fetchColumn(),
             'php_version' => PHP_VERSION,
             'installation_id' => bin2hex(random_bytes(16))
         ];
@@ -412,6 +422,19 @@ function createAdmin() {
         return ['success' => true, 'message' => '管理员账户创建成功'];
     } catch (Exception $e) {
         return ['success' => false, 'message' => $e->getMessage()];
+    }
+}
+
+// 为运行时目录写入 Web 访问保护规则
+function writeSecurityHtaccess() {
+    $denyAll = "<IfModule mod_authz_core.c>\n  Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n  Order allow,deny\n  Deny from all\n</IfModule>\n";
+    $noPhp = "<FilesMatch \"\\.(php|phtml|php[0-9]?)$\">\n  <IfModule mod_authz_core.c>\n    Require all denied\n  </IfModule>\n  <IfModule !mod_authz_core.c>\n    Order allow,deny\n    Deny from all\n  </IfModule>\n</FilesMatch>\n";
+    $rules = ['logs' => $denyAll, 'uploads' => $noPhp, 'attachments' => $denyAll];
+    foreach ($rules as $dir => $content) {
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0755, true);
+        }
+        @file_put_contents($dir . '/.htaccess', $content);
     }
 }
 

@@ -62,7 +62,7 @@ async function loadShare() {
       error.value = r.message || '分享不存在或已过期'
     } else if (r.share?.expired) {
       error.value = '分享链接已过期'
-    } else if (r.share?.password) {
+    } else if (r.share?.has_password) {
       needPassword.value = true
       shareInfo.value = r.share
     } else {

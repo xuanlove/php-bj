@@ -50,8 +50,7 @@ export const useNotesStore = defineStore('notes', () => {
   }
 
   async function batchExport(ids, format = 'markdown') {
-    const r = await notesApi.noteExport(ids, format)
-    return r
+    return await notesApi.batchExport(ids, format)
   }
 
   async function fetchFolders() {

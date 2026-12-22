@@ -21,6 +21,13 @@ class ApiKeys {
      */
     public function create($user_id, $key_name, $permissions = []) {
         try {
+            $key_name = sanitizeInput(trim((string)$key_name));
+            if ($key_name === '') {
+                return ['success' => false, 'message' => '密钥名称不能为空'];
+            }
+            $allowedPerms = ['read', 'write'];
+            $permissions = is_array($permissions) ? array_values(array_intersect($permissions, $allowedPerms)) : [];
+
             $api_key = bin2hex(random_bytes(32));
 
             // 存储哈希而非明文
@@ -31,9 +38,9 @@ class ApiKeys {
             );
             $stmt->execute([
                 $user_id,
-                sanitizeInput($key_name),
+                $key_name,
                 $key_hash,
-                json_encode($permissions ?: [])
+                json_encode($permissions)
             ]);
 
             return [
@@ -91,7 +98,8 @@ class ApiKeys {
                 "UPDATE api_keys SET status = IF(status='active','revoked','active') WHERE id = ? AND user_id = ?"
             );
             $stmt->execute([$key_id, $user_id]);
-            return ['success' => $stmt->rowCount() > 0, 'message' => '已更新'];
+            $updated = $stmt->rowCount() > 0;
+            return ['success' => $updated, 'message' => $updated ? '已更新' : '密钥不存在'];
         } catch (Exception $e) {
             return ['success' => false, 'message' => '更新失败'];
         }
@@ -110,7 +118,11 @@ class ApiKeys {
 
         try {
             $stmt = $this->db->prepare(
-                "SELECT id, user_id, permissions, status, expires_at FROM api_keys WHERE api_key = ?"
+                "SELECT k.id, k.user_id, k.permissions, k.status, k.expires_at,
+                        u.username, u.role, u.status AS user_status
+                 FROM api_keys k
+                 JOIN users u ON k.user_id = u.id
+                 WHERE k.api_key = ?"
             );
             $stmt->execute([$key_hash]);
             $key = $stmt->fetch();
@@ -121,6 +133,10 @@ class ApiKeys {
 
             if ($key['status'] !== 'active') {
                 return ['valid' => false, 'message' => '密钥已被禁用'];
+            }
+
+            if (($key['user_status'] ?? '') !== 'active') {
+                return ['valid' => false, 'message' => '账号已被禁用'];
             }
 
             // 检查是否过期
@@ -134,10 +150,17 @@ class ApiKeys {
             );
             $update->execute([$key['id']]);
 
+            $permissions = json_decode($key['permissions'] ?: '[]', true);
+            if (!is_array($permissions)) {
+                $permissions = [];
+            }
+
             return [
                 'valid' => true,
                 'user_id' => $key['user_id'],
-                'permissions' => json_decode($key['permissions'] ?: '{}', true)
+                'username' => $key['username'],
+                'role' => $key['role'],
+                'permissions' => $permissions
             ];
         } catch (Exception $e) {
             error_log("API密钥验证失败: " . $e->getMessage());

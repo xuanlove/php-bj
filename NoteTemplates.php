@@ -55,14 +55,15 @@ class NoteTemplates {
      * 获取模板列表
      */
     public function getList($user_id, $category = null) {
+        // 包含系统内置公共模板（user_id 为 NULL 且 is_public=1）
         $sql = "SELECT * FROM note_templates 
-                WHERE (user_id = ? OR is_public = 1) AND user_id IS NOT NULL
+                WHERE (user_id = ? OR is_public = 1)
                 ORDER BY use_count DESC, updated_at DESC";
         $params = [$user_id];
         
         if ($category) {
             $sql = "SELECT * FROM note_templates 
-                    WHERE (user_id = ? OR is_public = 1) AND user_id IS NOT NULL AND category = ?
+                    WHERE (user_id = ? OR is_public = 1) AND category = ?
                     ORDER BY use_count DESC, updated_at DESC";
             $params[] = $category;
         }
@@ -196,7 +197,7 @@ class NoteTemplates {
     public function getCategories($user_id) {
         $stmt = $this->db->prepare(
             "SELECT DISTINCT category FROM note_templates 
-             WHERE (user_id = ? OR is_public = 1) AND user_id IS NOT NULL AND category != ''
+             WHERE (user_id = ? OR is_public = 1) AND category != '' AND category IS NOT NULL
              ORDER BY category"
         );
         $stmt->execute([$user_id]);

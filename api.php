@@ -143,6 +143,11 @@ initDatabase();
 
 // CSRF验证函数（用于POST/PUT/DELETE请求）
 function verifyCSRF() {
+    // Bearer API Key 认证不使用 Cookie，天然免疫 CSRF
+    if (!empty($_SESSION['api_key_auth'])) {
+        return;
+    }
+
     // 获取CSRF Token（从Header或POST数据）
     $token = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? $_POST['csrf_token'] ?? '';
     
@@ -153,7 +158,8 @@ function verifyCSRF() {
     }
     
     if (!verifyCSRFToken($token)) {
-        sendResponse(['success' => false, 'message' => 'CSRF验证失败，请刷新页面重试']);
+        http_response_code(403);
+        sendResponse(['success' => false, 'code' => 'csrf_error', 'message' => 'CSRF验证失败，请刷新页面重试']);
     }
 }
 
@@ -204,6 +210,66 @@ $rateLimiter = new RateLimiter();
 // 获取客户端IP
 $clientIP = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
 
+// Bearer API Key 认证（Authorization: Bearer <key>）
+$authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+if (empty($authHeader) && function_exists('getallheaders')) {
+    foreach (getallheaders() as $hName => $hValue) {
+        if (strcasecmp($hName, 'Authorization') === 0) {
+            $authHeader = $hValue;
+            break;
+        }
+    }
+}
+if (!empty($authHeader)) {
+    if (stripos($authHeader, 'Bearer ') !== 0) {
+        http_response_code(401);
+        sendResponse(['success' => false, 'message' => 'Authorization 格式错误，应为 Bearer <key>']);
+    }
+    $bearerKey = trim(substr($authHeader, 7));
+    $keyCheck = $apiKeys->verifyKey($bearerKey);
+    if (empty($keyCheck['valid'])) {
+        http_response_code(401);
+        sendResponse(['success' => false, 'message' => $keyCheck['message'] ?? 'API密钥无效']);
+    }
+
+    // API Key 权限校验：仅授予 read 的密钥不能执行写操作
+    $writeActions = [
+        'notes_create', 'notes_update', 'notes_delete', 'notes_batch_export',
+        'folder_create', 'folder_update', 'folder_delete',
+        'tags_create', 'tags_update', 'tags_delete', 'tags_rename', 'tags_add_to_note', 'tags_remove_from_note',
+        'attachment_upload', 'attachment_delete', 'delete_attachment',
+        'version_save', 'version_rollback', 'version_delete',
+        'share_create', 'share_update', 'share_delete',
+        'note_share_to_user', 'note_share_update_permission', 'note_share_revoke',
+        'comment_add', 'comment_update', 'comment_delete',
+        'note_soft_delete', 'note_restore', 'note_permanent_delete', 'recycle_bin_empty',
+        'settings_update', 'settings_reset',
+        'notifications_mark_read', 'notifications_mark_all_read', 'notifications_delete', 'notifications_clear',
+        'templates_create', 'templates_update', 'templates_delete', 'templates_duplicate', 'templates_use',
+        'teams_create', 'teams_update', 'teams_delete', 'teams_invite', 'teams_add_member', 'teams_remove_member',
+        'teams_accept_invite', 'teams_share_note', 'teams_create_folder', 'teams_update_member_role',
+        'api_keys_create', 'api_keys_delete', 'api_keys_toggle',
+        '2fa_enable', '2fa_disable', 'update_profile', 'change_password',
+        'invite_generate', 'invite_delete', 'invite_batch_delete', 'generate_invite',
+        'admin_update_note', 'admin_delete_note', 'admin_toggle_user_status', 'admin_delete_user',
+        'admin_save_settings', 'backup_create', 'backup_update', 'backup_delete', 'backup_perform',
+        'backup_test_connection'
+    ];
+    $keyPerms = is_array($keyCheck['permissions'] ?? null) ? $keyCheck['permissions'] : [];
+    if (!empty($keyPerms) && in_array($request, $writeActions, true) && !in_array('write', $keyPerms, true)) {
+        http_response_code(403);
+        sendResponse(['success' => false, 'message' => '该 API 密钥没有写入权限']);
+    }
+
+    // 使用 API Key 建立当前请求的用户会话（仅内存会话，不依赖 Cookie）
+    $_SESSION['user_id'] = (int)$keyCheck['user_id'];
+    $_SESSION['username'] = $keyCheck['username'] ?? '';
+    $_SESSION['role'] = $keyCheck['role'] ?? 'user';
+    $_SESSION['logged_in'] = true;
+    $_SESSION['api_key_auth'] = true;
+    $_SESSION['login_time'] = time();
+}
+
 // 获取当前用户ID
 $user_id = isset($_SESSION['user_id']) ? $_SESSION['user_id'] : null;
 
@@ -231,16 +297,26 @@ switch ($request) {
         $stmt = $db->prepare("SELECT setting_value FROM system_settings WHERE setting_key = 'registration_mode'");
         $stmt->execute();
         $mode = $stmt->fetchColumn();
-        sendResponse(['success' => true, 'mode' => $mode ?: 'invite']);
+        $stmt = $db->prepare("SELECT setting_value FROM system_settings WHERE setting_key = 'captcha_enabled'");
+        $stmt->execute();
+        $captchaEnabled = $stmt->fetchColumn();
+        sendResponse([
+            'success' => true,
+            'mode' => $mode ?: 'invite',
+            'captcha_enabled' => ($captchaEnabled !== 'false')
+        ]);
         break;
         
     case 'register':
         verifyCSRF();  // CSRF验证
         $data = json_decode(file_get_contents('php://input'), true);
+        if (!is_array($data)) {
+            sendResponse(['success' => false, 'message' => '请求数据格式错误']);
+        }
         sendResponse($auth->register(
-            $data['username'],
-            $data['email'],
-            $data['password'],
+            $data['username'] ?? '',
+            $data['email'] ?? '',
+            $data['password'] ?? '',
             $data['full_name'] ?? '',
             $data['invitation_code'] ?? null,
             $data['captcha'] ?? null
@@ -250,6 +326,9 @@ switch ($request) {
     case 'login':
         verifyCSRF();  // CSRF验证
         $data = json_decode(file_get_contents('php://input'), true);
+        if (!is_array($data)) {
+            $data = [];
+        }
         
         // API速率限制：登录接口每分钟10次
         $loginCheck = $rateLimiter->checkLogin($clientIP, $data['username'] ?? null);
@@ -271,6 +350,11 @@ switch ($request) {
         
         $result = $auth->login($data['username'], $data['password'], $data['captcha'] ?? null);
         
+        // 需要两步验证：暂不记录成功登录，等待 login_2fa 完成
+        if (!empty($result['requires_2fa'])) {
+            sendResponse($result);
+        }
+
         // 登录成功时重置速率限制和锁定计数
         if ($result['success']) {
             $rateLimiter->reset($clientIP, 'login');
@@ -278,15 +362,46 @@ switch ($request) {
                 $rateLimiter->reset($data['username'], 'login_user');
             }
             $loginLog->clearFailedAttempts($data['username'], $ipAddress);
-        }
-        
-        // 记录登录日志
-        if ($result['success']) {
             $loginLog->logLogin($result['user']['id'] ?? null, $data['username'], 'success');
         } else {
-            $loginLog->logLogin(null, $data['username'], 'failed', $result['message'] ?? '未知错误');
+            // 验证码错误不计入密码失败次数，避免被用于恶意锁定账号
+            $errorCode = $result['error_code'] ?? '';
+            if (!in_array($errorCode, ['CAPTCHA_REQUIRED', 'CAPTCHA_INVALID'], true)) {
+                $loginLog->logLogin(null, $data['username'], 'failed', $result['message'] ?? '未知错误');
+            }
         }
         
+        sendResponse($result);
+        break;
+
+    case 'login_2fa':
+        verifyCSRF();
+        $data = json_decode(file_get_contents('php://input'), true);
+        if (!is_array($data)) {
+            $data = [];
+        }
+        $pending = $_SESSION['pending_2fa'] ?? null;
+        if (!is_array($pending) || empty($pending['user_id']) || ($pending['expires'] ?? 0) < time()) {
+            unset($_SESSION['pending_2fa']);
+            sendResponse(['success' => false, 'message' => '登录验证已过期，请重新登录']);
+        }
+        $loginCheck = $rateLimiter->checkLogin($clientIP, $pending['username'] ?? null);
+        if (!$loginCheck['allowed']) {
+            $rateLimiter->sendRateLimitResponse($loginCheck);
+        }
+        $verify = $twoFactor->verifyLogin((int)$pending['user_id'], $data['code'] ?? '');
+        if (empty($verify['success'])) {
+            sendResponse(['success' => false, 'message' => $verify['message'] ?? '验证码不正确']);
+        }
+        $result = $auth->completeTwoFactorLogin((int)$pending['user_id']);
+        if ($result['success']) {
+            $rateLimiter->reset($clientIP, 'login');
+            if (!empty($pending['username'])) {
+                $rateLimiter->reset($pending['username'], 'login_user');
+                $loginLog->clearFailedAttempts($pending['username'], $_SERVER['REMOTE_ADDR']);
+            }
+            $loginLog->logLogin($result['user']['id'] ?? null, $pending['username'] ?? ($data['username'] ?? ''), 'success');
+        }
         sendResponse($result);
         break;
         
@@ -297,7 +412,11 @@ switch ($request) {
         
     case 'current_user':
         if ($auth->isLoggedIn()) {
-            sendResponse(['success' => true, 'user' => $auth->getCurrentUser()]);
+            $currentUser = $auth->getCurrentUser();
+            if ($currentUser) {
+                sendResponse(['success' => true, 'user' => $currentUser]);
+            }
+            sendResponse(['success' => false, 'message' => '未登录']);
         } else {
             sendResponse(['success' => false, 'message' => '未登录']);
         }
@@ -520,6 +639,7 @@ switch ($request) {
         break;
     
     case 'notes_batch_export':
+        verifyCSRF();
         if (!$auth->isLoggedIn()) {
             sendResponse(['success' => false, 'message' => '需要登录']);
         }
@@ -560,6 +680,35 @@ switch ($request) {
         $attachment_id = $data['attachment_id'] ?? $_GET['attachment_id'] ?? 0;
         sendResponse($notes->deleteAttachment($attachment_id, $user_id));
         break;
+
+    case 'attachment_download':
+        if (!$auth->isLoggedIn()) {
+            http_response_code(401);
+            sendResponse(['success' => false, 'message' => '需要登录']);
+        }
+        $attachment_id = intval($_GET['id'] ?? $_GET['attachment_id'] ?? 0);
+        $attRes = $notes->getAttachmentForUser($attachment_id, $user_id);
+        if (empty($attRes['success'])) {
+            http_response_code(403);
+            sendResponse($attRes);
+        }
+        $att = $attRes['attachment'];
+        $baseDir = realpath(ATTACHMENT_DIR);
+        $realFile = realpath($att['file_path']);
+        if (!$realFile || !$baseDir || strpos($realFile, $baseDir . DIRECTORY_SEPARATOR) !== 0 || !is_file($realFile)) {
+            http_response_code(404);
+            sendResponse(['success' => false, 'message' => '附件文件不存在']);
+        }
+        $safeName = str_replace(["\r", "\n", '"', '\\', '/'], '', $att['original_filename'] ?: $att['filename']);
+        $safeName = $safeName !== '' ? $safeName : 'attachment';
+        $disposition = !empty($_GET['download']) ? 'attachment' : 'inline';
+        header('Content-Type: ' . ($att['mime_type'] ?: 'application/octet-stream'));
+        header('Content-Length: ' . filesize($realFile));
+        header('Content-Disposition: ' . $disposition . '; filename="' . rawurlencode($safeName) . '"; filename*=UTF-8\'\'' . rawurlencode($safeName));
+        header('X-Content-Type-Options: nosniff');
+        header('Cache-Control: private, max-age=3600');
+        readfile($realFile);
+        exit;
     
     // 文件夹相关
     case 'folder_create':
@@ -594,7 +743,9 @@ switch ($request) {
         if (!$auth->isLoggedIn()) {
             sendResponse(['success' => false, 'message' => '需要登录']);
         }
-        $folder_id = intval($_GET['folder_id'] ?? $_POST['folder_id'] ?? 0);
+        // 兼容 JSON body（前端 axios）、表单与 GET 参数
+        $deleteData = json_decode(file_get_contents('php://input'), true);
+        $folder_id = intval($deleteData['folder_id'] ?? $_GET['folder_id'] ?? $_POST['folder_id'] ?? 0);
         sendResponse($notes->deleteFolder($folder_id, $user_id));
         break;
     
@@ -792,9 +943,8 @@ switch ($request) {
         }
         
         $title = sanitizeInput($data['title'] ?? '');
+        // 与普通笔记保存保持一致：内容原样存储，XSS 由前端 Markdown 渲染层（DOMPurify）防护
         $content = $data['content'] ?? '';
-        // 内容使用htmlspecialchars防止XSS，但不strip_tags以保留格式
-        $content = htmlspecialchars($content, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $stmt = $db->prepare("UPDATE notes SET title = ?, content = ? WHERE id = ?");
         $stmt->execute([$title, $content, $note_id]);
         
@@ -859,16 +1009,42 @@ switch ($request) {
         verifyAdmin();
         
         $data = json_decode(file_get_contents('php://input'), true);
+        if (!is_array($data)) {
+            $data = [];
+        }
         $db = Database::getInstance()->getConnection();
+        $targetId = intval($data['user_id'] ?? 0);
+        $newStatus = $data['status'] ?? '';
         
         // 验证状态值（必须与数据库 users.status ENUM 一致）
         $allowedStatuses = ['active', 'suspended', 'disabled'];
-        if (!in_array($data['status'], $allowedStatuses)) {
+        if (!in_array($newStatus, $allowedStatuses, true)) {
             sendResponse(['success' => false, 'message' => '无效的状态值']);
+        }
+        if ($targetId <= 0) {
+            sendResponse(['success' => false, 'message' => '无效的用户ID']);
+        }
+        if ($targetId === (int)$_SESSION['user_id']) {
+            sendResponse(['success' => false, 'message' => '不能修改自己的账号状态']);
+        }
+
+        $stmt = $db->prepare("SELECT id, role, status FROM users WHERE id = ?");
+        $stmt->execute([$targetId]);
+        $target = $stmt->fetch();
+        if (!$target) {
+            sendResponse(['success' => false, 'message' => '用户不存在']);
+        }
+        // 禁用/封禁管理员前，确保系统仍至少保留一名可用的管理员
+        if ($target['role'] === 'admin' && $newStatus !== 'active') {
+            $cnt = $db->prepare("SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'active' AND id != ?");
+            $cnt->execute([$targetId]);
+            if ((int)$cnt->fetchColumn() < 1) {
+                sendResponse(['success' => false, 'message' => '系统至少需要保留一名可用的管理员']);
+            }
         }
         
         $stmt = $db->prepare("UPDATE users SET status = ? WHERE id = ?");
-        $stmt->execute([$data['status'], $data['user_id']]);
+        $stmt->execute([$newStatus, $targetId]);
         
         sendResponse(['success' => true, 'message' => '用户状态已更新']);
         break;
@@ -879,15 +1055,33 @@ switch ($request) {
         verifyAdmin();
         
         $data = json_decode(file_get_contents('php://input'), true);
+        if (!is_array($data)) {
+            $data = [];
+        }
         $db = Database::getInstance()->getConnection();
+        $targetId = intval($data['user_id'] ?? 0);
         
         // 防止删除自己
-        if ($data['user_id'] == $_SESSION['user_id']) {
+        if ($targetId === (int)$_SESSION['user_id']) {
             sendResponse(['success' => false, 'message' => '不能删除自己的账号']);
+        }
+        if ($targetId <= 0) {
+            sendResponse(['success' => false, 'message' => '无效的用户ID']);
+        }
+
+        // 清理该用户所有笔记的附件文件，避免磁盘残留孤儿文件
+        $attStmt = $db->prepare(
+            "SELECT a.file_path FROM attachments a JOIN notes n ON a.note_id = n.id WHERE n.user_id = ?"
+        );
+        $attStmt->execute([$targetId]);
+        foreach ($attStmt->fetchAll(PDO::FETCH_COLUMN) as $filePath) {
+            if (!empty($filePath) && is_file($filePath)) {
+                @unlink($filePath);
+            }
         }
         
         $stmt = $db->prepare("DELETE FROM users WHERE id = ? AND role != 'admin'");
-        $stmt->execute([$data['user_id']]);
+        $stmt->execute([$targetId]);
         
         if ($stmt->rowCount() === 0) {
             sendResponse(['success' => false, 'message' => '用户不存在、已是管理员或删除失败']);
@@ -937,13 +1131,20 @@ switch ($request) {
         verifyAdmin();
         
         $data = json_decode(file_get_contents('php://input'), true);
+        if (!is_array($data)) {
+            $data = [];
+        }
         $db = Database::getInstance()->getConnection();
         
         // 白名单验证设置键名
         $allowedSettings = [
             'registration_mode', 'site_name', 'site_description',
             'max_upload_size', 'default_note_limit', 'default_ai_provider',
-            'default_template',
+            'default_template', 'max_login_attempts', 'login_lockout_duration',
+            'max_version_count', 'recycle_bin_retention_days',
+            'enable_version_control', 'enable_share', 'enable_template',
+            'enable_recycle_bin', 'enable_two_factor', 'enable_api_keys',
+            'captcha_enabled',
             'chatgpt_api_key', 'chatgpt_api_url',
             'doubao_api_key', 'doubao_api_url',
             'claude_api_key', 'claude_api_url',
@@ -952,15 +1153,49 @@ switch ($request) {
             'allowed_file_types'
         ];
         $encryptedKeys = ['chatgpt_api_key', 'doubao_api_key', 'claude_api_key', 'custom_openai_api_key'];
+        $booleanKeys = ['enable_version_control', 'enable_share', 'enable_template', 'enable_recycle_bin', 'enable_two_factor', 'enable_api_keys', 'captcha_enabled'];
+        $numericRanges = [
+            'max_upload_size' => [1024, 1073741824],
+            'max_login_attempts' => [1, 20],
+            'login_lockout_duration' => [60, 86400],
+            'max_version_count' => [10, 100],
+            'recycle_bin_retention_days' => [1, 90],
+        ];
         $stmt = $db->prepare("UPDATE system_settings SET setting_value = ? WHERE setting_key = ?");
         
         foreach ($data as $key => $value) {
-            if (in_array($key, $allowedSettings)) {
-                if (in_array($key, $encryptedKeys) && !empty($value)) {
-                    $value = encryptData($value);
-                }
-                $stmt->execute([$value, $key]);
+            if (!in_array($key, $allowedSettings, true)) {
+                continue;
             }
+            // 密钥掩码占位符：保留原密钥，避免前端回传掩码覆盖真实密钥
+            if (in_array($key, $encryptedKeys, true)) {
+                if ($value === '••••••••') {
+                    continue;
+                }
+                if (!empty($value)) {
+                    $value = encryptData((string)$value);
+                }
+            } elseif (in_array($key, $booleanKeys, true)) {
+                $value = ($value === true || $value === 1 || $value === '1' || $value === 'true') ? 'true' : 'false';
+            } elseif (isset($numericRanges[$key])) {
+                $value = intval($value);
+                [$min, $max] = $numericRanges[$key];
+                $value = max($min, min($max, $value));
+                $value = (string)$value;
+            } elseif ($key === 'registration_mode') {
+                if (!in_array($value, ['open', 'invite', 'closed'], true)) {
+                    continue;
+                }
+            } elseif ($key === 'default_ai_provider') {
+                if (!in_array($value, ['chatgpt', 'doubao', 'claude', 'custom_openai'], true)) {
+                    continue;
+                }
+            } elseif (substr($key, -4) === '_url') {
+                $value = trim((string)$value);
+            } else {
+                $value = sanitizeInput((string)$value);
+            }
+            $stmt->execute([$value, $key]);
         }
         
         logSecurityEvent('admin_settings_updated', [
@@ -1217,6 +1452,9 @@ switch ($request) {
             sendResponse(['success' => false, 'message' => '需要登录']);
         }
         $note_id = intval($_GET['note_id'] ?? 0);
+        if (!$comments->hasAccess($note_id, $user_id)) {
+            sendResponse(['success' => false, 'message' => '笔记不存在或没有权限']);
+        }
         $count = $comments->getCommentCount($note_id);
         sendResponse(['success' => true, 'count' => $count]);
         break;
@@ -1421,6 +1659,7 @@ switch ($request) {
         break;
 
     case 'check_lockout':
+        verifyCSRF();
         // 此接口允许未登录用户检查自己的锁定状态（登录流程中使用）
         // 已登录用户只能查询自己的锁定状态
         $data = json_decode(file_get_contents('php://input'), true);
@@ -1544,11 +1783,27 @@ switch ($request) {
         break;
     
     case 'templates_use':
+        verifyCSRF();
         if (!$auth->isLoggedIn()) {
             sendResponse(['success' => false, 'message' => '需要登录']);
         }
-        $template_id = intval($_GET['template_id'] ?? 0);
-        sendResponse($templates->createNote($template_id, $user_id));
+        $useData = json_decode(file_get_contents('php://input'), true);
+        $template_id = intval($useData['template_id'] ?? $_GET['template_id'] ?? 0);
+        $tplResult = $templates->createNote($template_id, $user_id);
+        if (empty($tplResult['success'])) {
+            sendResponse($tplResult);
+        }
+        // 真正创建笔记并返回 note_id，前端可直接跳转编辑
+        $created = $notes->create($user_id, $tplResult['note_data']);
+        if (empty($created['success'])) {
+            sendResponse($created);
+        }
+        sendResponse([
+            'success' => true,
+            'note_id' => $created['note_id'],
+            'note_data' => $tplResult['note_data'],
+            'message' => '模板应用成功'
+        ]);
         break;
     
     case 'templates_duplicate':
@@ -1774,6 +2029,7 @@ switch ($request) {
         break;
 
     case '2fa_verify':
+        verifyCSRF();
         if (!$auth->isLoggedIn()) {
             sendResponse(['success' => false, 'message' => '需要登录']);
         }

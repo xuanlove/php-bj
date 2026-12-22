@@ -44,22 +44,30 @@ class TwoFactorAuth {
      * 启用两步验证
      */
     public function enable($user_id, $secret, $code) {
+        $secret = strtoupper(trim((string)$secret));
+        if (!preg_match('/^[A-Z2-7]{16,64}$/', $secret)) {
+            return ['success' => false, 'message' => '密钥格式不正确'];
+        }
         if (!$this->verifyCode($secret, $code)) {
             return ['success' => false, 'message' => '验证码不正确'];
         }
 
-        $backup_codes = $this->generateBackupCodes();
+        // 明文备用码仅在启用时返回一次，数据库只保存哈希
+        $plain_codes = $this->generateBackupCodes();
+        $hashed_codes = array_map(function ($c) {
+            return hash('sha256', $c);
+        }, $plain_codes);
 
         try {
             $stmt = $this->db->prepare(
                 "UPDATE users SET two_factor_enabled = 1, two_factor_secret = ?, backup_codes = ? WHERE id = ?"
             );
-            $stmt->execute([$secret, json_encode($backup_codes), $user_id]);
+            $stmt->execute([$secret, json_encode($hashed_codes), $user_id]);
 
             return [
                 'success' => true,
                 'message' => '两步验证已启用',
-                'backup_codes' => $backup_codes
+                'backup_codes' => $plain_codes
             ];
         } catch (Exception $e) {
             return ['success' => false, 'message' => '启用失败'];
@@ -121,9 +129,12 @@ class TwoFactorAuth {
             return ['success' => true];
         }
 
-        // 备用码验证
+        // 备用码验证（不区分大小写）
         $backup_codes = json_decode($user['backup_codes'] ?: '[]', true);
-        $code_hash = hash('sha256', $code);
+        if (!is_array($backup_codes)) {
+            $backup_codes = [];
+        }
+        $code_hash = hash('sha256', strtoupper(trim((string)$code)));
         foreach ($backup_codes as $i => $c) {
             if (hash_equals($c, $code_hash)) {
                 unset($backup_codes[$i]);
@@ -161,13 +172,12 @@ class TwoFactorAuth {
     }
 
     /**
-     * 生成备用码（8个）
+     * 生成备用码（8个，返回明文，调用方负责存储哈希）
      */
     private function generateBackupCodes($count = 8) {
         $codes = [];
         for ($i = 0; $i < $count; $i++) {
-            $code = strtoupper(bin2hex(random_bytes(4))) . '-' . strtoupper(bin2hex(random_bytes(4)));
-            $codes[] = hash('sha256', $code);
+            $codes[] = strtoupper(bin2hex(random_bytes(4))) . '-' . strtoupper(bin2hex(random_bytes(4)));
         }
         return $codes;
     }
