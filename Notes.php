@@ -375,9 +375,41 @@ class Notes {
             return ['success' => false, 'message' => '上传错误: ' . $this->getUploadErrorMessage($file['error'])];
         }
         
+        // 读取系统设置中的上传限制（字节数与允许的扩展名），未配置时回退常量
+        $maxUploadSize = MAX_UPLOAD_SIZE;
+        $allowedExts = ALLOWED_FILE_TYPES;
+        try {
+            $setStmt = $this->db->query(
+                "SELECT setting_key, setting_value FROM system_settings WHERE setting_key IN ('max_upload_size', 'allowed_file_types')"
+            );
+            foreach ($setStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                if ($row['setting_key'] === 'max_upload_size' && (int)$row['setting_value'] > 0) {
+                    $maxUploadSize = max(1024, (int)$row['setting_value']);
+                } elseif ($row['setting_key'] === 'allowed_file_types' && !empty($row['setting_value'])) {
+                    $raw = trim($row['setting_value']);
+                    $list = ($raw[0] === '[') ? json_decode($raw, true) : preg_split('/[\s,]+/', $raw);
+                    if (is_array($list) && !empty($list)) {
+                        $clean = array_values(array_filter(array_map(function ($ext) {
+                            return strtolower(trim((string)$ext, " \t\n\r\0\x0B."));
+                        }, $list), function ($ext) {
+                            return $ext !== '' && preg_match('/^[a-z0-9]+$/', $ext);
+                        }));
+                        if (!empty($clean)) {
+                            $allowedExts = $clean;
+                        }
+                    }
+                }
+            }
+        } catch (Exception $e) {
+            // 忽略设置读取异常，使用默认限制
+        }
+
         // 检查文件大小
-        if ($file['size'] > MAX_UPLOAD_SIZE) {
-            return ['success' => false, 'message' => '文件大小超过限制（最大' . (MAX_UPLOAD_SIZE / 1024 / 1024) . 'MB）'];
+        if ($file['size'] > $maxUploadSize) {
+            $sizeText = $maxUploadSize >= 1048576
+                ? round($maxUploadSize / 1048576, 2) . 'MB'
+                : round($maxUploadSize / 1024, 1) . 'KB';
+            return ['success' => false, 'message' => '文件大小超过限制（最大' . $sizeText . '）'];
         }
         
         // 获取文件信息
@@ -393,7 +425,7 @@ class Notes {
         }
 
         // 验证文件扩展名
-        if (!isAllowedFileType($originalName)) {
+        if (!in_array($fileExt, $allowedExts, true)) {
             return ['success' => false, 'message' => '不支持的文件类型'];
         }
 

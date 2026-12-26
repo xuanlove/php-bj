@@ -109,7 +109,7 @@ cd ..
 cp assets/index.html index.html
 ```
 
-> 说明：根目录 `index.html` 引用的 `/assets/index-*.js` 为构建产物，`/assets/` 已被 `.gitignore` 忽略；部署前必须执行上述构建步骤，否则页面会因资源 404 白屏。
+> 说明：仓库已提交一份预构建的 `/assets/` 和匹配的根 `index.html`（构建配置 `base: '/assets/'`），开箱即可运行；只有修改了前端源码时才需要执行上述构建步骤并同步根 `index.html`。
 
 开发/临时环境可使用内置服务器并加载安全路由脚本（阻止访问 `.env`、日志、安装锁等）：
 
@@ -219,6 +219,9 @@ php-notes/
 0 2 * * * php /path/to/cron_cleanup.php recycle    # 回收站
 0 3 * * 0 php /path/to/cron_cleanup.php logs       # 登录日志
 0 4 * * * php /path/to/cron_cleanup.php versions   # 版本历史
+
+# 每 5 分钟检查并执行到期的定时备份（会按配置的 backup_frequency 自动顺延下次时间）
+*/5 * * * * php /path/to/cron_backup.php >> /var/log/notes_backup.log 2>&1
 ```
 
 ## 备份配置
@@ -232,6 +235,18 @@ php-notes/
 | Aliyun OSS | 阿里云对象存储 | access_key_id, access_key_secret, bucket, region |
 | Tencent COS | 腾讯云对象存储 | secret_id, secret_key, bucket, region |
 | S3 | AWS S3 兼容存储 | endpoint, access_key, secret_key, bucket, region |
+
+### 定时备份与备份解密恢复
+
+1. 按「定时任务」配置 `cron_backup.php`，系统会检查 `enabled = 1` 且 `next_backup` 已到期的配置并自动执行备份（含上传、日志记录、保留策略清理与顺延下次备份时间）。
+2. 备份归档已使用 `.env` 中的 `ENCRYPTION_KEY` 加密（格式：`NOTEBACKUP1` + IV + AES-256-CBC 密文，扩展名 `.zip.enc`）。恢复时请在与原系统相同 `ENCRYPTION_KEY` 下执行解密脚本：
+
+```bash
+php decrypt_backup.php /path/to/backup_20261226_120000.zip.enc restored.zip
+# 解压 restored.zip 可得到 database.sql 数据库导出及 uploads/attachments 附件目录
+```
+
+`cron_backup.php`、`decrypt_backup.php` 和 `cron_cleanup.php` 均限制仅 CLI 执行，且已被 `.htaccess` / `router.php` / `nginx.conf.example` 拦截 Web 访问。
 
 ## 安全配置
 

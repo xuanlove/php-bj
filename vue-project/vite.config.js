@@ -30,6 +30,7 @@ export default defineConfig({
       }
     }
   },
+  base: '/assets/',
   build: {
     outDir: '../assets',
     emptyOutDir: true,

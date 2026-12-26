@@ -7,7 +7,7 @@ location ~ /\.(?!well-known) {
     return 403;
 }
 
-location ~ ^/(install\.lock|composer\.(json|lock)|README\.md|CHANGELOG\.md|API_DOCUMENTATION\.md|cron_cleanup\.php)$ {
+location ~ ^/(install\.lock|composer\.(json|lock)|README\.md|CHANGELOG\.md|API_DOCUMENTATION\.md|cron_cleanup\.php|cron_backup\.php|decrypt_backup\.php)$ {
     deny all;
     return 403;
 }

@@ -238,8 +238,50 @@ class BackupManager {
 
         } catch (Exception $e) {
             $this->updateLog($logId, 'failed', '', 0, $e->getMessage());
+            // 失败后同样顺延下次备份时间，避免定时任务在短时间内反复重试同一失败配置
+            try {
+                $upd = $this->db->prepare("UPDATE backup_configs SET next_backup = ? WHERE id = ?");
+                $upd->execute([$this->calculateNextBackup($config['backup_frequency']), $configId]);
+            } catch (Exception $inner) {
+                // 忽略顺延更新异常
+            }
             return ['success' => false, 'message' => '备份失败: ' . $e->getMessage()];
         }
+    }
+
+    /**
+     * 获取已到期需要执行的启用备份配置
+     */
+    public function getDueConfigs(): array {
+        $stmt = $this->db->query(
+            "SELECT id FROM backup_configs
+             WHERE enabled = 1 AND (next_backup IS NULL OR next_backup <= NOW())
+             ORDER BY next_backup ASC"
+        );
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * 执行所有到期的定时备份（供 cron_backup.php 调用）
+     */
+    public function runDueBackups(): array {
+        $due = $this->getDueConfigs();
+        $summary = ['total' => count($due), 'succeeded' => 0, 'failed' => 0, 'results' => []];
+        foreach ($due as $row) {
+            $id = (int)$row['id'];
+            $r = $this->performBackup($id);
+            if (!empty($r['success'])) {
+                $summary['succeeded']++;
+            } else {
+                $summary['failed']++;
+            }
+            $summary['results'][] = [
+                'config_id' => $id,
+                'success' => !empty($r['success']),
+                'message' => $r['message'] ?? ''
+            ];
+        }
+        return $summary;
     }
 
     /**
@@ -552,6 +594,42 @@ class BackupManager {
         }
         @unlink($zipPath);
         return $encPath;
+    }
+
+    /**
+     * 解密备份归档（encryptBackupArchive 的逆操作，供 CLI 恢复脚本调用）
+     */
+    public static function decryptBackupArchive(string $encPath, string $outPath): array {
+        if (!is_file($encPath)) {
+            return ['success' => false, 'message' => '备份文件不存在'];
+        }
+        $raw = file_get_contents($encPath);
+        if ($raw === false) {
+            return ['success' => false, 'message' => '读取备份文件失败'];
+        }
+        $magic = 'NOTEBACKUP1';
+        $magicLen = strlen($magic);
+        if (substr($raw, 0, $magicLen) !== $magic) {
+            return ['success' => false, 'message' => '不是有效的加密备份文件（缺少 NOTEBACKUP1 文件头）'];
+        }
+        $key = ENCRYPTION_KEY;
+        if (empty($key)) {
+            return ['success' => false, 'message' => '未配置 ENCRYPTION_KEY，无法解密（请使用生成备份时的 .env 密钥）'];
+        }
+        $ivLen = openssl_cipher_iv_length('aes-256-cbc');
+        $iv = substr($raw, $magicLen, $ivLen);
+        $cipher = substr($raw, $magicLen + $ivLen);
+        if (strlen($iv) !== $ivLen || strlen($cipher) === 0) {
+            return ['success' => false, 'message' => '备份文件格式损坏'];
+        }
+        $plain = openssl_decrypt($cipher, 'aes-256-cbc', $key, OPENSSL_RAW_DATA, $iv);
+        if ($plain === false) {
+            return ['success' => false, 'message' => '解密失败：ENCRYPTION_KEY 不匹配或文件已损坏'];
+        }
+        if (file_put_contents($outPath, $plain) === false) {
+            return ['success' => false, 'message' => '无法写入输出文件：' . $outPath];
+        }
+        return ['success' => true, 'message' => '备份解密成功', 'path' => $outPath, 'size' => strlen($plain)];
     }
 
     private function hasCredentialFields(string $type, array $data): bool {

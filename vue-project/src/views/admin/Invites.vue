@@ -21,7 +21,7 @@
         <tr v-for="c in codes" :key="c.id">
           <td>{{ c.id }}</td><td style="font-family:monospace">{{ c.code?.substring(0, 16) }}...</td>
           <td><span class="badge" :class="c.status">{{ c.status }}</span></td>
-          <td>{{ c.created_by }}</td><td>{{ c.expires_at || '永久' }}</td>
+          <td>{{ c.created_by_name || c.created_by }}</td><td>{{ c.expires_at || '永久' }}</td>
           <td><button class="btn-sm btn-danger" @click="deleteCode(c.id)">删除</button></td>
         </tr>
       </tbody>

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { authApi, settingsApi } from '@/api'
+import { authApi, settingsApi, resetCsrfToken } from '@/api'
 
 export const useUserStore = defineStore('user', () => {
   const user = ref(null)
@@ -29,7 +29,7 @@ export const useUserStore = defineStore('user', () => {
   }
 
   async function logout() {
-    try { await authApi.logout() } finally { user.value = null; settings.value = null }
+    try { await authApi.logout() } finally { resetCsrfToken(); user.value = null; settings.value = null }
   }
 
   async function fetchSettings() {

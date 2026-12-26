@@ -67,10 +67,14 @@ class AIService {
         
         if ($http_code === 200) {
             $result = json_decode($response, true);
-            return [
-                'success' => true,
-                'content' => $result['choices'][0]['message']['content'] ?? ''
-            ];
+            if (is_array($result) && isset($result['choices'][0]['message']['content']) && is_string($result['choices'][0]['message']['content'])) {
+                return [
+                    'success' => true,
+                    'content' => $result['choices'][0]['message']['content']
+                ];
+            }
+            error_log('ChatGPT API 返回非预期格式: ' . substr((string)$response, 0, 300));
+            return ['success' => false, 'message' => 'ChatGPT API返回格式异常'];
         }
         
         return ['success' => false, 'message' => 'ChatGPT API调用失败'];

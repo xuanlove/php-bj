@@ -18,6 +18,23 @@ class LoginLog {
     
     public function __construct() {
         $this->db = Database::getInstance()->getConnection();
+        // 优先读取系统设置中的登录锁定参数，未配置时回退到常量默认值
+        try {
+            $stmt = $this->db->query(
+                "SELECT setting_key, setting_value FROM system_settings WHERE setting_key IN ('max_login_attempts', 'login_lockout_duration')"
+            );
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                if ($row['setting_key'] === 'max_login_attempts') {
+                    $v = (int)$row['setting_value'];
+                    if ($v > 0) $this->maxLoginAttempts = max(1, min(20, $v));
+                } elseif ($row['setting_key'] === 'login_lockout_duration') {
+                    $v = (int)$row['setting_value'];
+                    if ($v > 0) $this->lockoutDuration = max(60, min(86400, $v));
+                }
+            }
+        } catch (Exception $e) {
+            // 忽略读取异常，使用常量默认值
+        }
     }
     
     /**

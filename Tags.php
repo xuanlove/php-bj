@@ -24,7 +24,7 @@ class Tags {
                 t.name,
                 t.color,
                 t.created_at,
-                COUNT(nt.note_id) as note_count
+                COUNT(n.id) as note_count
             FROM note_tags t
             LEFT JOIN note_tag_mapping nt ON t.id = nt.tag_id
             LEFT JOIN notes n ON nt.note_id = n.id AND n.user_id = ?

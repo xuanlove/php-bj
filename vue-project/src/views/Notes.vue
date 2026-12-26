@@ -29,6 +29,7 @@
         <h1>{{ pageTitle }}</h1>
       </div>
 
+      <div v-if="listError" class="error-banner">{{ listError }}</div>
       <div v-if="loading" class="loading"><i class="fas fa-spinner fa-spin"></i> 加载中...</div>
       <div v-else-if="notes.length === 0" class="empty">
         <i class="fas fa-sticky-note"></i>
@@ -61,6 +62,7 @@ const notesStore = useNotesStore()
 const { notes, loading } = storeToRefs(notesStore)
 const folders = ref([])
 const currentFolderId = ref(null)
+const listError = ref('')
 
 const pageTitle = computed(() => {
   if (route.query.search) return `搜索: ${route.query.search}`
@@ -87,16 +89,19 @@ async function loadFolders() {
 }
 
 async function loadNotes() {
+  listError.value = ''
   // 搜索优先级最高,避免在收藏/归档页搜索时被过滤条件覆盖
   if (route.query.search) {
-    await notesStore.searchNotes(route.query.search)
+    const r = await notesStore.searchNotes(route.query.search)
+    if (!r || !r.success) listError.value = r?.message || '搜索失败，请稍后重试'
     return
   }
   const filters = {}
   if (route.name === 'Favorites') filters.is_favorite = 1
   else if (route.name === 'Archived') filters.is_archived = 1
   else if (currentFolderId.value !== null) filters.folder_id = currentFolderId.value
-  await notesStore.fetchNotes(filters)
+  const r = await notesStore.fetchNotes(filters)
+  if (!r || !r.success) listError.value = r?.message || '加载失败，请稍后重试'
 }
 
 function selectFolder(id) {
@@ -164,6 +169,7 @@ function openNote(id) { router.push(`/note/${id}`) }
 .notes-page { flex: 1; min-width: 0; max-width: 1400px; }
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
 .page-header h1 { font-size: 24px; font-weight: 600; }
+.error-banner { padding: 12px 16px; margin-bottom: 16px; border: 1px solid var(--danger); border-radius: 8px; color: var(--danger); background: rgba(244,67,54,0.08); font-size: 14px; }
 .loading { text-align: center; padding: 60px; color: var(--text-muted); }
 .empty { text-align: center; padding: 60px; color: var(--text-muted); }
 .empty i { font-size: 48px; margin-bottom: 16px; }

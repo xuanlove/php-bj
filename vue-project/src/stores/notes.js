@@ -12,9 +12,15 @@ export const useNotesStore = defineStore('notes', () => {
     loading.value = true
     try {
       const r = await notesApi.list(filters)
-      if (r.success) notes.value = r.notes || []
-    } catch (e) { console.error('fetchNotes error:', e) }
-    loading.value = false
+      notes.value = (r && r.success) ? (r.notes || []) : []
+      return r
+    } catch (e) {
+      notes.value = []
+      console.error('fetchNotes error:', e)
+      return { success: false, message: '加载笔记失败' }
+    } finally {
+      loading.value = false
+    }
   }
 
   async function fetchNote(id) {
@@ -41,7 +47,7 @@ export const useNotesStore = defineStore('notes', () => {
 
   async function searchNotes(keyword) {
     const r = await notesApi.search(keyword)
-    if (r.success) notes.value = r.notes || []
+    notes.value = (r && r.success) ? (r.notes || []) : []
     return r
   }
 

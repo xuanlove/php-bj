@@ -97,7 +97,7 @@
       </header>
 
       <div class="content-area">
-        <slot />
+        <router-view />
       </div>
     </main>
 
@@ -106,7 +106,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useUserStore } from '@/stores/user'
@@ -128,7 +128,21 @@ const showNotifications = ref(false)
 
 const userInitials = computed(() => user.value?.username?.slice(0, 2).toUpperCase() || '?')
 
+let notifTimer = null
+
 onMounted(() => {
+  notificationsStore.fetchUnreadCount()
+  // 定期刷新未读角标，保证收到新评论/通知时角标及时更新
+  notifTimer = setInterval(() => {
+    notificationsStore.fetchUnreadCount()
+  }, 30000)
+})
+
+onUnmounted(() => {
+  if (notifTimer) clearInterval(notifTimer)
+})
+
+watch(() => route.fullPath, () => {
   notificationsStore.fetchUnreadCount()
 })
 

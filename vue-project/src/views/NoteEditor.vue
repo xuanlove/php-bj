@@ -18,6 +18,18 @@
     <div class="editor-container">
       <div class="editor-main">
         <input v-model="title" class="title-input" placeholder="笔记标题" @input="autoSave">
+        <div class="tag-bar">
+          <span v-for="t in noteTags" :key="t.id" class="tag-chip" :style="{ borderColor: t.color || 'var(--accent-gold)' }">
+            {{ t.name }}
+            <button type="button" class="tag-remove" title="移除标签" @click="removeTagFromNote(t.id)">×</button>
+          </span>
+          <input
+            v-model="newTagInput"
+            class="tag-input"
+            placeholder="添加标签（回车确认）"
+            @keyup.enter="addTagToCurrentNote"
+          >
+        </div>
         <div v-if="viewMode === 'split'" class="split-pane">
           <textarea v-model="content" class="content-textarea split-left" placeholder="开始编辑笔记..." @input="autoSave"></textarea>
           <div class="markdown-preview split-right" v-html="renderedContent"></div>
@@ -184,7 +196,7 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNotesStore } from '@/stores/notes'
 import { useUserStore } from '@/stores/user'
-import { aiApi, shareApi, versionApi, attachmentsApi, commentsApi } from '@/api'
+import { aiApi, shareApi, versionApi, attachmentsApi, commentsApi, tagsApi } from '@/api'
 import { renderMarkdown } from '@/utils/markdown'
 
 const route = useRoute()
@@ -369,13 +381,59 @@ async function deleteComment(id) {
   else alert(r.message || '删除失败')
 }
 
+// 标签管理
+const noteTags = ref([])
+const newTagInput = ref('')
+
+async function loadNoteTags() {
+  if (!noteId.value || noteId.value === 'new') {
+    noteTags.value = []
+    return
+  }
+  const r = await tagsApi.getNoteTags(noteId.value)
+  noteTags.value = r.success ? (r.tags || []) : []
+}
+
+async function addTagToCurrentNote() {
+  const name = newTagInput.value.trim()
+  if (!name) return
+  if (!requireSaved()) return
+  // 查找或创建同名标签
+  const listRes = await tagsApi.list()
+  let tag = (listRes.success ? (listRes.tags || []) : []).find(t => t.name === name)
+  if (!tag) {
+    const created = await tagsApi.create({ name })
+    if (!created.success) { alert(created.message || '创建标签失败'); return }
+    tag = { id: Number(created.tag_id), name }
+  }
+  const r = await tagsApi.addToNote(noteId.value, tag.id)
+  if (r.success) {
+    newTagInput.value = ''
+    await loadNoteTags()
+  } else {
+    alert(r.message || '添加标签失败')
+  }
+}
+
+async function removeTagFromNote(tagId) {
+  if (!noteId.value || noteId.value === 'new') return
+  const r = await tagsApi.removeFromNote(noteId.value, tagId)
+  if (r.success) await loadNoteTags()
+  else alert(r.message || '移除标签失败')
+}
+
 async function loadNote() {
   if (noteId.value && noteId.value !== 'new') {
     const r = await notesStore.fetchNote(noteId.value)
     if (r.success && r.note) {
       title.value = r.note.title || ''
       content.value = r.note.content || ''
+      await loadNoteTags()
+    } else {
+      alert(r.message || '笔记不存在或没有权限')
     }
+  } else {
+    noteTags.value = []
   }
 }
 
@@ -486,7 +544,13 @@ async function deleteNote() {
 .editor-actions { display: flex; gap: 8px; align-items: center; }
 .editor-container { flex: 1; display: flex; }
 .editor-main { flex: 1; padding: 24px; display: flex; flex-direction: column; }
-.title-input { width: 100%; padding: 12px 0; margin-bottom: 16px; background: transparent; border: none; outline: none; font-size: 28px; font-weight: 600; color: var(--text-primary); }
+.title-input { width: 100%; padding: 12px 0; margin-bottom: 8px; background: transparent; border: none; outline: none; font-size: 28px; font-weight: 600; color: var(--text-primary); }
+.tag-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 14px; }
+.tag-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--accent-gold); border-radius: 12px; font-size: 12px; color: var(--text-secondary); background: var(--secondary-bg); }
+.tag-remove { background: transparent; border: none; color: var(--text-muted); cursor: pointer; font-size: 13px; line-height: 1; padding: 0 2px; }
+.tag-remove:hover { color: var(--danger); }
+.tag-input { padding: 3px 8px; font-size: 12px; background: transparent; border: 1px dashed var(--border-color); border-radius: 12px; color: var(--text-primary); outline: none; width: 170px; }
+.tag-input:focus { border-color: var(--accent-gold); }
 .content-textarea { flex: 1; width: 100%; padding: 16px; background: var(--secondary-bg); border: 1px solid var(--border-color); border-radius: 8px; color: var(--text-primary); font-size: 14px; line-height: 1.8; resize: none; }
 .content-textarea:focus { outline: none; border-color: var(--accent-gold); }
 

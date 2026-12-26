@@ -10,7 +10,7 @@
 
     RewriteRule ^(logs|attachments|\.git)(/|$) - [F,L]
 
-    RewriteRule ^cron_cleanup\.php$ - [F,L]
+    RewriteRule ^(cron_cleanup|cron_backup|decrypt_backup)\.php$ - [F,L]
 
     # 禁止执行上传目录中的 PHP 脚本（附件统一走 api.php?action=attachment_download 鉴权下载）
     RewriteRule ^uploads/.*\.(php|phtml|php[0-9]?)$ - [F,L,NC]

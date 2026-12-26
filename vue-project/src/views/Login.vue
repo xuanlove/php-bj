@@ -13,10 +13,10 @@
 
         <!-- 两步验证 -->
         <form @submit.prevent="handle2fa" v-if="need2fa">
-          <p class="twofa-tip">该账号已启用两步验证，请输入身份验证器中的 6 位验证码</p>
+          <p class="twofa-tip">该账号已启用两步验证，请输入身份验证器中的 6 位验证码（或备用码）</p>
           <div class="form-group">
             <label>验证码</label>
-            <input v-model="totpCode" class="input" placeholder="6 位数字验证码" maxlength="12" required>
+            <input v-model="totpCode" class="input" placeholder="6 位验证码或备用码" maxlength="32" required>
           </div>
           <button type="submit" class="btn btn-primary btn-block" :disabled="loading">{{ loading ? '验证中...' : '验证并登录' }}</button>
           <button type="button" class="btn-link" @click="cancel2fa">返回账号登录</button>
@@ -72,12 +72,12 @@ const error = ref('')
 const need2fa = ref(false)
 const totpCode = ref('')
 const captchaEnabled = ref(true)
-const captchaImg = ref('/Captcha.php')
+const captchaImg = ref('Captcha.php')
 const form = ref({ username: '', password: '', captcha: '' })
 const reg = ref({ username: '', email: '', password: '', confirm: '', invitation_code: '', captcha: '' })
 
 function refreshCaptcha() {
-  captchaImg.value = '/Captcha.php?_=' + Date.now()
+  captchaImg.value = 'Captcha.php?_=' + Date.now()
 }
 
 function switchTab(t) {

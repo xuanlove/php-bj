@@ -72,8 +72,8 @@ function rateLimitMiddleware($action) {
         $identifier = 'user_' . $_SESSION['user_id'];
     }
     
-    // 检查限流
-    $result = $rateLimiter->check($identifier, 'api', $config['limit'], $config['window']);
+    // 检查限流（以动作名为 type，确保各限流接口计数器相互隔离）
+    $result = $rateLimiter->check($identifier, $action, $config['limit'], $config['window']);
     
     // 设置响应头
     header('X-RateLimit-Limit: ' . $config['limit']);

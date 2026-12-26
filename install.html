@@ -180,9 +180,12 @@
 const API = 'install.php?action=';
 
 function msg(el, text, type) {
-    const m = document.getElementById(el + '-msg');
+    const m = document.getElementById(el + '-msg') || document.getElementById(el + '-status');
+    if (!m) return;
     if (!text) { m.innerHTML = ''; return; }
-    m.innerHTML = '<div class="msg msg-' + type + '">' + text + '</div>';
+    // 转义接口返回文本，避免错误消息被当作 HTML 解析
+    const esc = String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    m.innerHTML = '<div class="msg msg-' + type + '">' + esc + '</div>';
 }
 
 function goStep(n) {
@@ -225,9 +228,10 @@ async function checkEnv() {
         if (r.all_passed) document.getElementById('btn-next-1').style.display = '';
     } catch(e) {
         msg('env', '检测失败: ' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '重新检测';
     }
-    btn.disabled = false;
-    btn.innerHTML = '重新检测';
 }
 
 async function testDB() {
@@ -251,9 +255,10 @@ async function testDB() {
         }
     } catch(e) {
         msg('db', '连接失败: ' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '测试连接';
     }
-    btn.disabled = false;
-    btn.innerHTML = '测试连接';
 }
 
 async function installDB() {
@@ -271,9 +276,10 @@ async function installDB() {
         }
     } catch(e) {
         msg('db', '安装失败: ' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '安装数据库';
     }
-    btn.disabled = false;
-    btn.innerHTML = '安装数据库';
 }
 
 async function createAdmin() {
@@ -300,9 +306,10 @@ async function createAdmin() {
         }
     } catch(e) {
         msg('admin', '安装失败: ' + e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '完成安装';
     }
-    btn.disabled = false;
-    btn.innerHTML = '完成安装';
 }
 
 function refreshCaptcha() {

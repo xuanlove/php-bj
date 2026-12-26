@@ -6,7 +6,19 @@ header('Content-Type: application/json; charset=utf-8');
 
 // 获取请求方法和路径（早期获取，用于安装检测）
 $method = $_SERVER['REQUEST_METHOD'];
-$request = isset($_GET['action']) ? $_GET['action'] : '';
+$request = isset($_GET['action']) ? (string)$_GET['action'] : '';
+// 兼容 JSON body 或表单中携带 action 的请求
+if ($request === '' && $_SERVER['REQUEST_METHOD'] !== 'GET') {
+    $rawBody = file_get_contents('php://input');
+    if (!empty($rawBody) && strpos($_SERVER['CONTENT_TYPE'] ?? '', 'application/json') !== false) {
+        $decodedBody = json_decode($rawBody, true);
+        if (is_array($decodedBody) && isset($decodedBody['action']) && is_string($decodedBody['action'])) {
+            $request = $decodedBody['action'];
+        }
+    } elseif (isset($_POST['action']) && is_string($_POST['action'])) {
+        $request = $_POST['action'];
+    }
+}
 
 // ========================================
 // 早期安装状态检测与拦截（在任何 require / DB 连接之前）

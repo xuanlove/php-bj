@@ -2,9 +2,9 @@
 /vendor/
 /vue-project/node_modules/
 
-# 构建产物（前端 dist 由构建生成，不入库）
+# 开发态 dist 目录（生产构建输出到 /assets/，已随仓库提交）
 /vue-project/dist/
-/assets/
+# 构建产物已提交到仓库以支持开箱即用部署，不再忽略 /assets/
 
 # 敏感配置（安装后生成，含数据库密码与加密密钥）
 /install.lock

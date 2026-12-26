@@ -1,7 +1,14 @@
 import axios from 'axios'
 
+// 根据当前页面路径推导应用根目录，兼容根目录与 /notes/ 等子目录部署（支持 hash 路由）
+function getBaseDir() {
+  const path = window.location.pathname || '/'
+  if (path.endsWith('/')) return path
+  return path.replace(/\/[^/]*$/, '/') || '/'
+}
+
 const api = axios.create({
-  baseURL: '/api.php',
+  baseURL: getBaseDir() + 'api.php',
   timeout: 30000,
   headers: { 'Content-Type': 'application/json' }
 })
@@ -10,35 +17,70 @@ let csrfToken = null
 
 export function resetCsrfToken() { csrfToken = null }
 
-export async function getCsrfToken() {
+export function getAppBaseDir() { return getBaseDir() }
+
+export async function getCsrfToken(force = false) {
+  if (force) csrfToken = null
   if (!csrfToken) {
     try {
-      const r = await api.get('/', { params: { action: 'get_csrf_token' } })
-      if (r.data.success) csrfToken = r.data.token
+      const r = await api.get('', { params: { action: 'get_csrf_token' } })
+      // 注意：响应拦截器已将返回值解包为 r.data，因此这里直接读取 r.success / r.token
+      if (r && r.success) csrfToken = r.token
     } catch (e) { console.error('CSRF获取失败', e) }
   }
   return csrfToken
 }
 
+function redirectToLoginIfNeeded() {
+  const hash = window.location.hash || ''
+  if (!hash.startsWith('#/login') && !hash.startsWith('#/share')) {
+    resetCsrfToken()
+    window.location.hash = '#/login'
+  }
+}
+
 api.interceptors.request.use(async (config) => {
-  if (['POST', 'PUT', 'DELETE'].includes(config.method?.toUpperCase())) {
+  // 统一把 url '/' 归一化为 ''，使最终请求路径为 /api.php 而非 /api.php/（兼容严格的路径匹配与路由规则）
+  if (config.url === '/') config.url = ''
+  const method = (config.method || 'GET').toUpperCase()
+  if (['POST', 'PUT', 'DELETE'].includes(method)) {
+    config.params = { ...(config.params || {}) }
+    // 统一把 action 放入 query 参数（后端按 $_GET['action'] 路由）
+    if (config.data && typeof config.data === 'object' && !Array.isArray(config.data) && config.data.action && !config.params.action) {
+      config.params.action = config.data.action
+    }
     const t = await getCsrfToken()
     if (t) config.headers['X-CSRF-Token'] = t
   }
   return config
 })
 
-api.interceptors.response.use(r => r.data, async e => {
-  // 401 未授权:跳转登录页(公开页除外,避免分享链接被踢)
-  if (e.response?.status === 401) {
-    const hash = window.location.hash || ''
-    if (!hash.startsWith('#/login') && !hash.startsWith('#/share')) {
-      window.location.hash = '#/login'
+api.interceptors.response.use(r => {
+  // 未登录/会话失效（后端部分接口以 200 + success:false 返回）时统一跳转登录页
+  if (r.data && r.data.success === false) {
+    const msg = r.data.message || ''
+    if (r.data.code === 'UNAUTHORIZED' || msg === '需要登录' || msg === '请先登录') {
+      redirectToLoginIfNeeded()
     }
   }
-  // CSRF 失效:重置 token 以便下次请求重新获取
+  return r.data
+}, async e => {
+  // 401 未授权:跳转登录页(公开页除外,避免分享链接被踢)
+  if (e.response?.status === 401) {
+    redirectToLoginIfNeeded()
+  }
+  // CSRF 失效:重置 token 并自动重试一次原请求（避免用户看到报错后手动刷新）
   if (e.response?.status === 403 && e.response?.data?.code === 'csrf_error') {
     resetCsrfToken()
+    const config = e.config
+    if (config && !config.__csrfRetried) {
+      config.__csrfRetried = true
+      const t = await getCsrfToken(true)
+      if (t) {
+        config.headers = { ...(config.headers || {}), 'X-CSRF-Token': t }
+        return api(config)
+      }
+    }
   }
   if (e.response) {
     // 业务错误:返回响应体供调用方判断 success

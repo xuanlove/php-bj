@@ -134,7 +134,8 @@ class TwoFactorAuth {
         if (!is_array($backup_codes)) {
             $backup_codes = [];
         }
-        $code_hash = hash('sha256', strtoupper(trim((string)$code)));
+        $normalizedBackup = strtoupper(preg_replace('/\s+/', '', (string)$code));
+        $code_hash = hash('sha256', $normalizedBackup);
         foreach ($backup_codes as $i => $c) {
             if (hash_equals($c, $code_hash)) {
                 unset($backup_codes[$i]);
